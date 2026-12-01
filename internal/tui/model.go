@@ -36,6 +36,8 @@ type session interface {
 	Extend() error
 	Panic() error
 	Start() error
+	SetTableSettings(ts server.TableSettings) error
+	ReleaseSeat() error
 }
 
 const (
@@ -78,6 +80,7 @@ const (
 	modeRename  // the name input inside the M box
 	modeDash    // the full-screen stats and settle-up dashboard
 	modeSit     // the buy-in picker over the table
+	modeStakes  // the table settings box over the table (batch 17)
 )
 
 type panelTab int
@@ -116,6 +119,7 @@ const (
 	callPanic                   // Panic (Ctrl+H)
 	callStart                   // Start (G): errors go to the status line
 	callPreMove                 // SetPreMove (F or C before the turn)
+	callStakes                  // SetTableSettings from the settings box (batch 17)
 )
 
 type notice struct {
@@ -189,6 +193,12 @@ type model struct {
 	dealtIDs  map[int]string
 
 	pm preMoveSend // the pre-moves that the TUI sent (batch 16)
+
+	set settingsForm // the table settings box (modeStakes, batch 17)
+	// resitSeen is the held-seat notice (Me.Resit) that the viewer
+	// answered: the viewer sat down or chose to watch. The picker does
+	// not open again for it (see syncResit). nil when none.
+	resitSeen *server.ResitNotice
 }
 
 func newModel(sess *server.Session, r *lipgloss.Renderer, width, height int, opts Options) tea.Model {
@@ -240,6 +250,9 @@ func callOK(kind callKind, ok string, f func() error) tea.Cmd {
 }
 
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	// After each message: a held seat opens the sit picker as soon as no
+	// other box or text input is open (batch 17).
+	defer m.syncResit()
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = windowSize(msg.Width, msg.Height)
@@ -338,12 +351,20 @@ func (m *model) callDone(msg callDoneMsg) {
 		} else if m.dash.confirm {
 			m.dash.err = errText(msg.err)
 		}
+	case callStakes:
+		if m.settingsDone(msg.err) {
+			return
+		}
 	case callSit:
 		// The picker closes after the call, also on an error: the
 		// reason shows on the notice line, and S opens the picker again.
 		m.pick.busy = false
 		if m.mode == modeSit {
 			m.mode = modeTable
+		}
+		if msg.err != nil {
+			// The seat is still held: the picker opens again.
+			m.resitSeen = nil
 		}
 	}
 	switch {
@@ -390,6 +411,7 @@ func (m *model) applySnapshot(s server.Snapshot) tea.Cmd {
 	m.dash.follow(s.Stats)
 	m.keepHostTab()
 	m.syncPicker()
+	m.syncSettings()
 	alert := m.alertCmd()
 	legal := s.Table.Legal
 	if legal == nil {
@@ -471,6 +493,12 @@ func (m *model) alertCmd() tea.Cmd {
 	// The panic screen sends no bell and no desktop notification: a popup
 	// gives the game away.
 	if cue == "" || m.alert == nil || !m.snap.Me.Alerts || m.panic.on {
+		return nil
+	}
+	// The room waits to play the viewer's pre-move: the player chose the
+	// action already, so no bell rings. The server sends no cue then
+	// either; the TUI does the same check for safety.
+	if m.preMoveWaits() {
 		return nil
 	}
 	a := Alert{Bell: true, Notify: m.blurred, Title: appTitle}

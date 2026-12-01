@@ -23,6 +23,10 @@ The server shows a join command such as `ssh -p 2222 yourname@192.168.1.9`.
 Send it to your friends. Ctrl+C stops the server, and the server saves all
 data in `~/.stack-overflow/`.
 
+By default, the buy-in is 1,000 chips (₹200) and the blinds are 5/10.
+Between hands, the host can change them with `U`. A change lasts until the
+server stops.
+
 ## Play
 
 1. Run the join command with your own name. The host uses `127.0.0.1`.

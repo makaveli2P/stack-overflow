@@ -68,6 +68,8 @@ func (m *model) handleKey(k tea.KeyMsg) tea.Cmd {
 		return m.dashKey(k)
 	case modeSit:
 		return m.sitKey(key)
+	case modeStakes:
+		return m.settingsKey(k)
 	case modeProfile:
 		if cmd, done := m.profileKey(strings.ToLower(key)); done {
 			return cmd
@@ -107,10 +109,16 @@ func (m *model) tableKey(key string) tea.Cmd {
 		if m.canPreMove() {
 			return m.preMove(server.PreMoveCheckFold)
 		}
+		if m.waitingKey(key) {
+			return m.stopWaitingPreMove()
+		}
 		return m.fold()
 	case "c", "k":
 		if m.canPreMove() {
 			return m.preMove(server.PreMoveCallAny)
+		}
+		if m.waitingKey(key) {
+			return m.stopWaitingPreMove()
 		}
 		return m.checkOrCall()
 	case "r":
@@ -146,6 +154,8 @@ func (m *model) tableKey(key string) tea.Cmd {
 		m.toggleRanks()
 	case "p":
 		return m.screenshot()
+	case keySettings:
+		return m.openSettings()
 	}
 	return nil
 }
@@ -186,13 +196,21 @@ func (m *model) toggleRanks() {
 
 // extend uses one time extension. It works only on the viewer's own turn;
 // the server says when no clock runs or no extension is left, and that
-// error shows on the notice line.
+// error shows on the notice line. A pre-move that waits for the delay
+// stops (stopWaitingPreMove) when an extension can be used.
 func (m *model) extend() tea.Cmd {
 	if _, ok := m.legal(); !ok {
 		return nil
 	}
 	s := m.sess
-	return call(callPlain, s.Extend)
+	// The room also deletes the pre-move at the extension; the cancel
+	// here ends the wait in the TUI at once. With no extension to use
+	// (no E hint), the room refuses E, so the pre-move stays.
+	var stop tea.Cmd
+	if m.extendLabels() != nil {
+		stop = m.stopWaitingPreMove()
+	}
+	return tea.Batch(stop, call(callPlain, s.Extend))
 }
 
 // extendLabels returns the labels of the E hint, longest first, for
@@ -384,7 +402,7 @@ func (m *model) openRaise() tea.Cmd {
 	m.mode = modeRaise
 	m.raise.set(rm.legal.MinTo)
 	m.help = false
-	return nil
+	return m.stopWaitingPreMove()
 }
 
 // allIn needs two presses of A within armedFor, so a stray key never
@@ -399,13 +417,19 @@ func (m *model) allIn() tea.Cmd {
 	}
 	m.allInAt = m.clock()
 	m.flash(armNotice, false)
-	return nil
+	return m.stopWaitingPreMove()
 }
 
 // sit takes the first free seat. With an empty bank the player buys in
 // at once; with chips in the bank the buy-in picker opens.
 func (m *model) sit() tea.Cmd {
 	if _, ok := m.mySeat(); ok {
+		return nil
+	}
+	if m.snap.Me.Resit != nil {
+		// The room holds a seat for the viewer: S opens the picker with
+		// the new stakes again.
+		m.openResit()
 		return nil
 	}
 	if m.snap.Me.Bank <= 0 {

@@ -16,6 +16,16 @@ import (
 // it at the start of the turn. The same key again cancels the choice, and
 // the other key changes it. On the viewer's own turn, F and C act as
 // before.
+//
+// With a pre-move delay (server Config.PreMoveDelay), the viewer's turn
+// starts as a normal turn and the room plays the pre-move about 1 second
+// later. During that time Legal is set and Me.PreMove still shows the
+// pre-move. The action bar then says that the pre-move plays and names
+// its cancel key (preMoveLeads), and no bell rings (alertCmd). The key of
+// the pre-move (F for Check/Fold, C or K for Call any) cancels it and does
+// not act. The other keys act as on a normal turn. R, B, the first A and E
+// also cancel the pre-move (stopWaitingPreMove), because they start an
+// own decision that takes more than 1 second.
 
 // canPreMove reports whether F and C store a pre-move now: a live hand
 // with no run-out, another player must act, and the viewer holds live
@@ -204,4 +214,86 @@ func (m *model) waitingPreMove(who, left string, w int) string {
 		s = st.dim.Render("Waiting for ") + st.gold.Render(who) + st.dim.Render(left+" · ")
 	}
 	return s + st.text.Render(f.lead) + st.dim.Render(f.amt+" · ") + st.gold.Render(key) + st.dim.Render(f.tail)
+}
+
+// preMoveWaits reports whether the room waits to play the viewer's
+// pre-move: it is the viewer's turn and the room still holds a pre-move of
+// the viewer (the pre-move delay runs). The check uses Me.PreMove and not
+// myPreMove: on the viewer's own turn the room refuses a new or changed
+// pre-move (preMoveDone), so only a cancel can change it. A cancel that
+// the TUI sent and that has no answer yet ends the wait at once: the room
+// always accepts a cancel.
+func (m *model) preMoveWaits() bool {
+	if m.pm.held && m.pm.kind == server.PreMoveNone {
+		return false
+	}
+	return m.snap.Table.Legal != nil && m.snap.Me.PreMove != server.PreMoveNone
+}
+
+// stopWaitingPreMove returns the command that cancels the pre-move that
+// waits for the delay (SetPreMove(PreMoveNone)), or nil when no pre-move
+// waits. The keys that start an own decision call it: R or B (the amount
+// editor), the first A (the all-in arm) and E (a time extension). Without
+// the cancel, the pre-move plays about 1 second later, while the viewer
+// types an amount or after the extension.
+func (m *model) stopWaitingPreMove() tea.Cmd {
+	if !m.preMoveWaits() {
+		return nil
+	}
+	return m.pm.send(m.sess, server.PreMoveNone)
+}
+
+// waitingKey reports whether key is the key of the pre-move that waits for
+// the delay: F for Check/Fold, C or K for Call any. That key cancels the
+// pre-move and does not act, as before the turn. The other key acts.
+func (m *model) waitingKey(key string) bool {
+	if !m.preMoveWaits() {
+		return false
+	}
+	switch m.snap.Me.PreMove {
+	case server.PreMoveCheckFold:
+		return key == "f"
+	case server.PreMoveCallAny:
+		return key == "c" || key == "k"
+	}
+	return false
+}
+
+// preMoveLeads are the forms of the first part of the action bar while the
+// room waits to play the viewer's pre-move, in place of "YOUR TURN". The
+// longest form comes first, for example "Pre-move: Call any · playing… ·
+// C cancels". The forms with the cancel key come before the forms without
+// it. The last form is no wider than "YOUR TURN", so that the bar fits at
+// each width where the normal bar fits (actionBar). It returns nil when
+// no pre-move waits.
+func (m *model) preMoveLeads() []string {
+	if !m.preMoveWaits() {
+		return nil
+	}
+	name, key := "Check/Fold", "F"
+	if m.snap.Me.PreMove == server.PreMoveCallAny {
+		name, key = "Call any", "C"
+	}
+	type form struct {
+		name, mid string // "Pre-move: Call any", " · playing…"
+		key       bool   // add " · C cancels"
+	}
+	forms := []form{
+		{"Pre-move: " + name, " · playing…", true},
+		{"Pre-move: " + name, "", true},
+		{name, "", true},
+		{name, "…", false},
+	}
+	if ansi.StringWidth(name+"…") > ansi.StringWidth("YOUR TURN") {
+		forms = append(forms, form{"Pre-move", "…", false})
+	}
+	st := m.st
+	leads := make([]string, len(forms))
+	for i, f := range forms {
+		leads[i] = st.gold.Render(f.name) + st.dim.Render(f.mid)
+		if f.key {
+			leads[i] += st.dim.Render(" · ") + st.gold.Render(key) + st.dim.Render(" cancels")
+		}
+	}
+	return leads
 }

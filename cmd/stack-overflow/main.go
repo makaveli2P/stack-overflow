@@ -65,6 +65,7 @@ type options struct {
 	sb, bb, stack                  int64
 	timeout, nextHand              time.Duration
 	runoutDelay                    time.Duration // pause before each street of an all-in run-out
+	preMoveDelay                   time.Duration // pause before a pre-move plays
 	extensions                     int           // time extensions for each player in one server run
 	extensionTime                  time.Duration // the time that one extension adds
 	rabbitHunts                    int           // rabbit hunts for each player in one server run; 0 is no limit
@@ -110,6 +111,7 @@ func parseServerFlags(args []string, getenv func(string) string, errOut io.Write
 	fs.DurationVar(&o.timeout, "timeout", 60*time.Second, "turn clock (0 turns it off)")
 	fs.DurationVar(&o.nextHand, "next-hand", 20*time.Second, "pause between hands")
 	fs.DurationVar(&o.runoutDelay, "runout-delay", 3*time.Second, "pause before each street of an all-in run-out (0 deals the board at once)")
+	fs.DurationVar(&o.preMoveDelay, "premove-delay", time.Second, "pause before a pre-move plays (0 plays it at once)")
 	fs.IntVar(&o.extensions, "extensions", 3, "time extensions for each player in one server run (0 turns them off)")
 	fs.DurationVar(&o.extensionTime, "extension-time", 30*time.Second, "time that one extension adds to the turn clock")
 	fs.IntVar(&o.rabbitHunts, "rabbit-hunts", 3, "rabbit hunts for each player in one server run (0: no limit)")
@@ -190,7 +192,7 @@ func (o options) checkDurations() error {
 	for _, d := range []struct {
 		flag string
 		v    time.Duration
-	}{{"-timeout", o.timeout}, {"-next-hand", o.nextHand}, {"-runout-delay", o.runoutDelay}} {
+	}{{"-timeout", o.timeout}, {"-next-hand", o.nextHand}, {"-runout-delay", o.runoutDelay}, {"-premove-delay", o.preMoveDelay}} {
 		if d.v < 0 {
 			return fmt.Errorf("%s must not be negative (got %s)", d.flag, d.v)
 		}
@@ -220,14 +222,6 @@ func (o options) checkTable() error {
 	switch {
 	case o.seats < 2 || o.seats > 10:
 		return fmt.Errorf("-seats must be 2 to 10 (got %d)", o.seats)
-	case o.sb <= 0:
-		return fmt.Errorf("-sb must be more than 0 (got %d)", o.sb)
-	case o.bb < o.sb:
-		return fmt.Errorf("-bb must be the same as -sb or more (got -sb %d -bb %d)", o.sb, o.bb)
-	case o.stack <= 0:
-		return fmt.Errorf("-stack must be more than 0 (got %d)", o.stack)
-	case o.stack < o.bb:
-		return fmt.Errorf("-stack must be the same as -bb or more (got -bb %d -stack %d)", o.bb, o.stack)
 	case o.port < 1 || o.port > 65535:
 		return fmt.Errorf("-port must be 1 to 65535 (got %d)", o.port)
 	case o.shotPort < 0 || o.shotPort > 65535:
@@ -239,7 +233,33 @@ func (o options) checkTable() error {
 	case o.host != "localhost" && !validIP(o.host):
 		return fmt.Errorf("-host must be an IP address of this computer, 0.0.0.0 or localhost (got %q)", o.host)
 	}
-	return nil
+	return o.checkSettings()
+}
+
+// checkSettings refuses -sb, -bb and -stack values that break the rules of
+// server.CheckTableSettings at the -chips-per-unit rate. These are the
+// same rules as the table settings that the host changes in the game
+// (key U). The message names the flag.
+func (o options) checkSettings() error {
+	err := server.CheckTableSettings(server.TableSettings{SmallBlind: o.sb, BigBlind: o.bb, BuyIn: o.stack}, o.chipsPerUnit)
+	if err == nil {
+		return nil
+	}
+	return o.settingsFlagError(err)
+}
+
+// settingsFlagError is the message for err of the table settings flags. It
+// names the flag: "-stack: the buy-in must be 10 big blinds or more: use
+// 2,000 chips or more (got -sb 5 -bb 200 -stack 1000 -chips-per-unit 5)".
+func (o options) settingsFlagError(err error) error {
+	flag := "-stack"
+	switch {
+	case errors.Is(err, server.ErrSmallBlind):
+		flag = "-sb"
+	case errors.Is(err, server.ErrBigBlind), errors.Is(err, server.ErrBlindsHigh):
+		flag = "-bb"
+	}
+	return fmt.Errorf("%s: %v (got -sb %d -bb %d -stack %d -chips-per-unit %d)", flag, err, o.sb, o.bb, o.stack, o.chipsPerUnit)
 }
 
 // validIP reports whether host is an IP address, also an IPv6 address with
@@ -319,6 +339,7 @@ func (o options) roomConfig(statePath string) server.Config {
 		TurnTimeout:   o.timeout,
 		NextHandDelay: o.nextHand,
 		RunoutDelay:   o.runoutDelay,
+		PreMoveDelay:  o.preMoveDelay,
 		StatePath:     statePath,
 		ChipsPerUnit:  o.chipsPerUnit,
 		Currency:      o.currency,
@@ -405,6 +426,7 @@ func run(o options) error {
 			rc.ChipsPerUnit, formatMoney(100, rc.Currency), max(o.chipsPerUnit, 1), o.currency)
 		o.chipsPerUnit, o.currency = rc.ChipsPerUnit, rc.Currency
 	}
+	fmt.Fprint(os.Stdout, buyInRateNote(rc.StartingStack, rc.ChipsPerUnit, rc.Currency))
 	printWelcome(os.Stdout, o, statePath, accounts, room.IgnoredAdmins())
 
 	select {
@@ -528,6 +550,22 @@ func printWelcome(w io.Writer, o options, statePath string, accounts []server.Ac
 		fmt.Fprintf(w, "    ssh -p %d yourname@%s\n", o.port, ip)
 	}
 	fmt.Fprintln(w)
+}
+
+// buyInRateNote is the start note for a buy-in that is not a multiple of
+// cpu, the money rate of the open period, or "" when it is a multiple. The
+// flag check uses the rate of -chips-per-unit. The open period can keep an
+// other rate from the state file, and then a buy-in can cost a part of a
+// unit. The server starts, and the admin can change only the blinds in the
+// game (Session.SetTableSettings checks the rate only for a new buy-in).
+func buyInRateNote(stack, cpu int64, currency string) string {
+	cpu = max(cpu, 1)
+	if stack%cpu == 0 {
+		return ""
+	}
+	return fmt.Sprintf("\n  Note: the buy-in of %d chips is not a multiple of %d chips, so a buy-in costs %s.\n"+
+		"  Use a multiple of %d: push U in the game, or start with -stack.\n",
+		stack, cpu, formatMoney(chipsToMoney(stack, cpu), currency), cpu)
 }
 
 // adminList names the admins for the banner by credential. A key admin

@@ -87,6 +87,9 @@ type Config struct {
 	StatePath   string // JSON file for the chip bank; "" keeps it in memory only
 
 	// Money for settle-up. Buy-in money = StartingStack / ChipsPerUnit.
+	// Use the live StartingStack (Snapshot.Settings.BuyIn): the host can
+	// change it (batch 17). Settle-up counts the chips that each player
+	// bought, not a number of buy-ins.
 	ChipsPerUnit int64  // chips per one currency unit (2 = "2 chips are ₹1"); <= 0 means 1
 	Currency     string // symbol shown before amounts, e.g. "₹"
 	// Admins lists the credentials that may mark the period settled, in
@@ -115,6 +118,12 @@ type Config struct {
 	// RabbitHunts is the number of rabbit hunts that each account can do in
 	// one server run (batch 10). 0 means no limit.
 	RabbitHunts int
+
+	// PreMoveDelay is the pause from the start of a turn to the play of the
+	// stored pre-move of that player (batch 16, see SetPreMove). During the
+	// pause the turn is a normal turn, and an action of the player wins
+	// over the pre-move. 0 plays the pre-move at once.
+	PreMoveDelay time.Duration
 }
 
 // ChatLine is one chat message.
@@ -172,6 +181,19 @@ type Me struct {
 	// Only the player's own snapshots carry it; no other snapshot, seat
 	// or log line shows it.
 	PreMove PreMove
+	// Resit is set while the room holds a seat for the player after a
+	// change of the stakes (batch 17, see SetTableSettings and
+	// ReleaseSeat). It is nil when the room holds no seat for the player.
+	// Only the player's own snapshots carry it.
+	Resit *ResitNotice
+}
+
+// ResitNotice tells a player that an admin changed the stakes, and that
+// the room holds the seat of the player (Me.Resit).
+type ResitNotice struct {
+	By       string        // the name of the admin who changed the stakes
+	Settings TableSettings // the new stakes
+	Seat     int           // the held seat
 }
 
 // RabbitHand is the hand a player would have had (Me.RabbitHand).
@@ -311,9 +333,17 @@ type Snapshot struct {
 	Config     Config
 	Stats      []PlayerStats // every account with Hands > 0 or online; sorted by PeriodNet, high to low
 	Settle     Settlement
+	// Settings are the live table settings (batch 17): the blinds of the
+	// next hand and the chips of the next buy-in, rebuy or top-up. They are
+	// the same values as Config.SmallBlind, Config.BigBlind and
+	// Config.StartingStack. Session.SetTableSettings changes them.
+	Settings TableSettings
 	// Alert is a one-shot cue for this session: "turn" when it just became
 	// the viewer's turn, "hurry" when 5 seconds remain on the viewer's clock,
 	// "" otherwise. Each cue appears in exactly one snapshot.
+	// No cue comes while the viewer's pre-move waits (Config.PreMoveDelay).
+	// A turn that starts while the pre-move waits gets no "turn" cue, also
+	// after a cancel.
 	Alert string
 	// PanicSeq counts the panics of this server run (0 = none yet). Each
 	// Panic call adds 1. The TUI shows the panic screen when PanicSeq is
@@ -447,9 +477,17 @@ const (
 )
 
 // SitWith takes a seat (-1 = first free seat) with the amount that c picks.
+//
+// Batch 17: the first free seat is never a seat that the room holds for
+// another player after a change of the stakes (Me.Resit). A seat number
+// that the room holds for another player gives engine.ErrSeatTaken. For a
+// player with a held seat, -1 takes the held seat. A sit in any seat ends
+// the hold.
 func (s *Session) SitWith(seat int, c SitChoice) error { return s.sitWith(seat, c) }
 
 // Stand leaves the seat. Chips behind go back to the bank. A live hand is folded.
+// Batch 17: for a player without a seat whose seat the room holds
+// (Me.Resit), Stand gives up the held seat and returns nil.
 func (s *Session) Stand() error { return s.stand() }
 
 // Act sends a poker action for this player.
@@ -544,6 +582,13 @@ const (
 // action instead. The room deletes the pre-move when a new street comes,
 // when the hand ends, and when the player folds, goes all-in, stands up or
 // switches account (LinkPIN). See Me.PreMove.
+//
+// With Config.PreMoveDelay > 0, the text above about the start of the turn
+// changes: the turn starts as a normal turn, the turn clock starts, and
+// the caller gets no "turn" alert. When the delay ends, the room plays the
+// pre-move. During the delay, an Act of the caller deletes the pre-move,
+// and SetPreMove(PreMoveNone) cancels it. A disconnected caller gets the
+// timeout action at once.
 func (s *Session) SetPreMove(k PreMove) error { return s.setPreMove(k) }
 
 // SetAlerts turns the bell and notifications on or off; saved per account.
@@ -624,3 +669,84 @@ func ResetState(cfg Config) (string, error) { return resetState(cfg, time.Now())
 // none), bank, buy-ins, stats (sums; best hand and biggest pot = max), and
 // past-period transfers are renamed. Then it deletes from.
 func MergeAccounts(cfg Config, from, to string) error { return mergeAccounts(cfg, from, to) }
+
+// TableSettings are the stakes of a table (batch 17): the blinds and the
+// chips of one buy-in. The room has one set. Each room of the rooms
+// feature (GitHub issue #3) will have its own set.
+type TableSettings struct {
+	SmallBlind int64
+	BigBlind   int64
+	// BuyIn is the chips for each buy-in, rebuy and top-up
+	// (Config.StartingStack).
+	BuyIn int64
+}
+
+const (
+	// MaxBuyIn is the largest buy-in in chips that CheckTableSettings
+	// accepts.
+	MaxBuyIn = 10_000_000
+	// MinBuyInBigBlinds is the smallest buy-in, in big blinds, that
+	// CheckTableSettings accepts.
+	MinBuyInBigBlinds = 10
+)
+
+// The errors of CheckTableSettings (batch 17). It wraps ErrBuyInLow and
+// ErrBuyInUnit with the number to use, so compare them with errors.Is.
+var (
+	ErrSmallBlind = errors.New("the small blind must be 1 or more")
+	ErrBigBlind   = errors.New("the big blind must be the same as the small blind or more")
+	ErrBlindsHigh = errors.New("the big blind must be 1,000,000 or less")
+	ErrBuyInHigh  = errors.New("the buy-in must be 10,000,000 chips or less")
+	ErrBuyInLow   = errors.New("the buy-in must be 10 big blinds or more")
+	ErrBuyInUnit  = errors.New("the buy-in must give a whole amount of money")
+)
+
+// CheckTableSettings returns nil when ts is a legal set of table settings
+// for a money rate of chipsPerUnit chips for one unit (<= 0 means 1). The
+// rules, in the order of the checks:
+//
+//   - SmallBlind is 1 or more (ErrSmallBlind).
+//   - BigBlind is the same as SmallBlind or more (ErrBigBlind).
+//   - BigBlind is MaxBuyIn/MinBuyInBigBlinds or less (ErrBlindsHigh).
+//   - BuyIn is MaxBuyIn or less (ErrBuyInHigh).
+//   - BuyIn is MinBuyInBigBlinds big blinds or more (ErrBuyInLow).
+//   - BuyIn is a multiple of chipsPerUnit, so that the money of one
+//     buy-in is a whole number of units (ErrBuyInUnit).
+//
+// Session.SetTableSettings and the flag check of the server command use
+// these rules.
+func CheckTableSettings(ts TableSettings, chipsPerUnit int64) error {
+	return checkTableSettings(ts, chipsPerUnit)
+}
+
+// SetTableSettings changes the table settings (batch 17). Only an admin
+// may call it (ErrNotAdmin), and only while no hand is live, also not
+// during a paused run-out (ErrHandLive). The values must pass
+// CheckTableSettings at the money rate of the open period. The
+// ErrBuyInUnit rule applies only when BuyIn changes, so the admin can
+// change only the blinds when the live buy-in is not a multiple of the
+// rate of the open period.
+//
+// The next buy-in, rebuy and top-up use the new BuyIn, and the next hand
+// posts the new blinds. The chips that each player bought stay as they
+// are. The new settings are in memory only: they last until the server
+// stops, and the next NewRoom uses the Config values. The room writes a
+// log line that names each change, for example "dhruv set the buy-in to
+// 2,000 chips (₹400) and the blinds to 10/20". The same values again
+// return nil and change nothing, before any check of the values.
+//
+// A change stands up every seated player, also the admin. Each stack goes
+// back to the bank of its player. For each player with a session, the
+// room holds the old seat (Me.Resit) until the player sits again, calls
+// ReleaseSeat or Stand, or the session closes. MarkSettled and LinkPIN
+// also end a hold. A next change keeps a hold, with the new stakes. When
+// at least one player stood up, the one log line is, for example, "dhruv
+// changed the stakes to 10/20, buy-in 2,000 chips (₹400). Everyone sits
+// again." The next hand starts only when 2 players sit again.
+func (s *Session) SetTableSettings(ts TableSettings) error { return s.setTableSettings(ts) }
+
+// ReleaseSeat gives up the seat that the room holds for the caller after a
+// change of the stakes (batch 17, Me.Resit). The caller then watches, and
+// another player can sit in the seat. It returns nil also when the room
+// holds no seat for the caller.
+func (s *Session) ReleaseSeat() error { return s.releaseSeat() }

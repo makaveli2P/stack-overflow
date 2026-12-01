@@ -72,6 +72,10 @@ func (f *fakeSession) MarkSettled() error      { return f.record("MarkSettled") 
 func (f *fakeSession) Extend() error           { return f.record("Extend") }
 func (f *fakeSession) Panic() error            { return f.record("Panic") }
 func (f *fakeSession) Start() error            { return f.record("Start") }
+func (f *fakeSession) SetTableSettings(ts server.TableSettings) error {
+	return f.record(fmt.Sprintf("SetTableSettings(%d,%d,%d)", ts.SmallBlind, ts.BigBlind, ts.BuyIn))
+}
+func (f *fakeSession) ReleaseSeat() error { return f.record("ReleaseSeat") }
 func (f *fakeSession) Act(a engine.Action) error {
 	f.mu.Lock()
 	f.actions = append(f.actions, a)

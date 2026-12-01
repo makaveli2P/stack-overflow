@@ -94,7 +94,7 @@ func TestServerFlagChecks(t *testing.T) {
 		}
 	}
 	for _, args := range [][]string{
-		{"-host", "127.0.0.1"}, {"-host", "localhost"}, {"-host", "::"}, {"-host", "fe80::1%en0"}, {"-seats", "2", "-sb", "1", "-bb", "1", "-stack", "1"},
+		{"-host", "127.0.0.1"}, {"-host", "localhost"}, {"-host", "::"}, {"-host", "fe80::1%en0"}, {"-seats", "2", "-sb", "1", "-bb", "1", "-stack", "10"},
 		{"-seats", "10", "-port", "65535", "-chips-per-unit", "1"},
 	} {
 		if _, err := parseServerFlags(args, env(nil), io.Discard); err != nil {

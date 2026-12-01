@@ -67,15 +67,15 @@ func (r *Room) handleSit(s *Session, seat int, c SitChoice) error {
 	if r.seated(s.key) {
 		return engine.ErrAlreadySeated
 	}
-	if seat < 0 {
-		if seat = r.freeSeat(); seat < 0 {
-			return ErrTableFull
-		}
+	seat, err := r.pickSeat(s.key, seat)
+	if err != nil {
+		return err
 	}
 	plan := planSit(c, r.bankOf(s.key), r.cfg.StartingStack)
 	if err := r.table.Sit(seat, s.key, s.name, plan.chips()); err != nil {
 		return err
 	}
+	delete(r.held, s.key) // A sit in any seat ends the hold.
 	r.account(s.key, s.name).take(plan)
 	r.save()
 	r.settle()

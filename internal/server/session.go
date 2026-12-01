@@ -52,6 +52,10 @@ func (s *Session) act(a engine.Action) error {
 		if err := r.table.Act(s.key, a); err != nil {
 			return err
 		}
+		// The own action wins over a pre-move, also during the delay. A
+		// pre-move that stays could play later in the same street, after
+		// a raise of another player.
+		r.dropPreMove(s.key)
 		r.newTurn() // A new turn starts, also when the same player acts next.
 		r.settle()
 		return nil
@@ -86,9 +90,11 @@ func (s *Session) close() {
 	})
 }
 
+// freeSeat returns the first empty seat that the room does not hold for a
+// player (see heldSeat), or -1.
 func (r *Room) freeSeat() int {
 	for _, sv := range r.table.View("").Seats {
-		if sv.Empty {
+		if sv.Empty && !r.heldBy(sv.Index, "") {
 			return sv.Index
 		}
 	}
@@ -96,6 +102,12 @@ func (r *Room) freeSeat() int {
 }
 
 func (r *Room) handleStand(s *Session) error {
+	if _, holds := r.held[s.key]; holds && !r.seated(s.key) {
+		// A player who waits to sit again leaves: the seat is free.
+		delete(r.held, s.key)
+		r.settle()
+		return nil
+	}
 	if err := r.standUp(s.key, s.name); err != nil {
 		return err
 	}
@@ -159,6 +171,7 @@ func (r *Room) handleClose(s *Session) {
 	}
 	r.dropSession(s)
 	r.logf("%s left", s.name)
+	delete(r.held, s.key) // Nobody can answer for the held seat now.
 	if r.seated(s.key) {
 		if r.table.InHand() {
 			r.away[s.key] = true

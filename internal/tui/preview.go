@@ -73,6 +73,9 @@ func (nopSession) Extend() error                       { return nil }
 func (nopSession) Panic() error                        { return nil }
 func (nopSession) Start() error                        { return nil }
 
+func (nopSession) SetTableSettings(server.TableSettings) error { return nil }
+func (nopSession) ReleaseSeat() error                          { return nil }
+
 // keyMsg builds the key message for a key name such as "enter" or "r".
 func keyMsg(k string) tea.KeyMsg {
 	named := map[string]tea.KeyType{
@@ -168,7 +171,7 @@ func Fixtures() []Fixture {
 	return append([]Fixture{
 		headsUpPreflop(), sixFlopWaiting(), nineRiverRaise(), nineShowdown(),
 		spectator(), busted(), nineFlopBet(), chatOpen(), emptyRoom(),
-	}, slices.Concat(batch2Fixtures(), batch3Fixtures(), batch4Fixtures(), batch5Fixtures(), batch6Fixtures(), batch7Fixtures(), batch8Fixtures(), batch9Fixtures(), batch10Fixtures(), batch11Fixtures(), batch16Fixtures())...)
+	}, slices.Concat(batch2Fixtures(), batch3Fixtures(), batch4Fixtures(), batch5Fixtures(), batch6Fixtures(), batch7Fixtures(), batch8Fixtures(), batch9Fixtures(), batch10Fixtures(), batch11Fixtures(), batch16Fixtures(), batch17Fixtures(), resitFixtures())...)
 }
 
 func headsUpPreflop() Fixture {

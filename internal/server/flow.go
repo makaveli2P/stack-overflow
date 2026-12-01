@@ -53,11 +53,12 @@ func (r *Room) step() bool {
 		r.dropPreMove(id)
 		return r.actDefault(id)
 	}
-	if ok && r.firePreMove(id) {
+	if ok && r.cfg.PreMoveDelay <= 0 && r.firePreMove(id) {
 		return true
 	}
 	r.setClock(id, ok)
 	r.setTurn(id, ok)
+	r.schedulePreMove(id, ok) // With a delay, tick plays the pre-move at preMoveAt.
 	return false
 }
 
@@ -96,7 +97,7 @@ func (r *Room) drainEvents() {
 func (r *Room) endHand() {
 	r.handLive = false
 	clear(r.leftInHand)
-	clear(r.preMoves)
+	r.clearPreMoves()
 	// The result is in the log now (step drained the events first), so
 	// the shared links come with it.
 	r.postWaitingShots()
@@ -131,7 +132,7 @@ func (r *Room) startHand() {
 	r.startedBy = "" // The first hand after a Start is dealt.
 	r.newTurn()
 	clear(r.showAtEnd)
-	clear(r.preMoves)
+	r.clearPreMoves()
 	r.showHold = false
 	clear(r.leftInHand)
 	r.dealtHoles()
@@ -265,15 +266,30 @@ func (r *Room) holdForReveal() {
 	}
 }
 
-// tick runs once each second. It fires the turn clock, the run-out timer
-// and the next-hand timer, and sends fresh snapshots while a timer runs.
+// tick runs once each second. It fires the turn clock, the pre-move delay,
+// the run-out timer and the next-hand timer, and sends fresh snapshots
+// while a timer runs.
 func (r *Room) tick() {
-	if r.deadline.IsZero() && r.nextHandAt.IsZero() && r.runoutAt.IsZero() {
+	if r.deadline.IsZero() && r.nextHandAt.IsZero() && r.runoutAt.IsZero() && r.preMoveAt.IsZero() {
 		return
 	}
 	now := r.now()
-	if !r.deadline.IsZero() && !now.Before(r.deadline) {
+	// The turn clock and the pre-move delay can both be due in one tick.
+	// The earlier time acts first; at the same time, the timeout acts
+	// first. Only one of them acts for the turn: a played pre-move gives
+	// the turn to the next player (newTurn clears clockFor), so the
+	// timeout then finds no clock of the turn and does nothing. A timeout
+	// action deletes the pre-move and stops its timer.
+	clockDue := !r.deadline.IsZero() && !now.Before(r.deadline)
+	preDue := !r.preMoveAt.IsZero() && !now.Before(r.preMoveAt)
+	if preDue && (!clockDue || r.preMoveAt.Before(r.deadline)) {
+		r.playDuePreMove()
+	}
+	if clockDue {
 		r.timeout()
+	}
+	if !r.preMoveAt.IsZero() && !now.Before(r.preMoveAt) {
+		r.playDuePreMove()
 	}
 	if !r.runoutAt.IsZero() && !now.Before(r.runoutAt) {
 		r.dealRunout()
@@ -311,6 +327,7 @@ func (r *Room) timeout() {
 	if a := r.st.Accounts[id]; a != nil {
 		r.logf("%s timed out", a.Name)
 	}
+	r.dropPreMove(id) // The timeout action replaces a pre-move that still waits.
 	r.actDefault(id)
 	_ = r.table.SetSittingOut(id, true)
 }

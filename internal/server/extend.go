@@ -11,7 +11,8 @@ func (s *Session) extend() error {
 
 // handleExtend adds ExtensionTime to the deadline of the running turn clock
 // of s and uses one extension of the account. The count belongs to the
-// account key, so a reconnect does not reset it.
+// account key, so a reconnect does not reset it. It also deletes a pre-move
+// of s that waits for the pre-move delay.
 func (r *Room) handleExtend(s *Session) error {
 	if r.cfg.Extensions <= 0 {
 		return ErrNoExtensions
@@ -26,6 +27,10 @@ func (r *Room) handleExtend(s *Session) error {
 	if left <= 0 {
 		return ErrNoExtensions
 	}
+	// A time extension is an own decision: the player is at the keyboard
+	// and wants more time. A pre-move that waits for the delay must not
+	// play 1 second later, so the room deletes it and stops the timer.
+	r.dropPreMove(s.key)
 	r.extUsed[s.key]++
 	r.turnExt++
 	r.deadline = r.deadline.Add(r.cfg.ExtensionTime)

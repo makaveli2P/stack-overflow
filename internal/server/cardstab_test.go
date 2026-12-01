@@ -30,6 +30,9 @@ import (
 //   - A pre-move (batch 16) never lives past the street or the hand on
 //     which the player stored it, and only a player in the hand who must
 //     still act has one.
+//   - A pre-move delay timer runs only for the player to act, in the turn
+//     that started it, while that player holds a pre-move. That player
+//     gets no turn alert while the timer runs.
 func TestCardStability(t *testing.T) {
 	seeds := 40
 	ops := 1500
@@ -53,6 +56,9 @@ func TestCardStability(t *testing.T) {
 	if total["pre-move"] == 0 || total["pre-move shown"] == 0 {
 		t.Errorf("no pre-move was stored (%d) or shown (%d): the test checks nothing", total["pre-move"], total["pre-move shown"])
 	}
+	if total["pre-move waits"] == 0 {
+		t.Error("no pre-move waited for the delay: the test checks nothing")
+	}
 }
 
 // prodConfig is the default config of the real server (batch 7 flags).
@@ -65,6 +71,7 @@ func prodConfig() Config {
 		TurnTimeout:   60 * time.Second,
 		NextHandDelay: 10 * time.Second,
 		RunoutDelay:   3 * time.Second,
+		PreMoveDelay:  time.Second,
 		Extensions:    2,
 		ExtensionTime: 30 * time.Second,
 	}
@@ -116,6 +123,10 @@ func runStability(t *testing.T, seed uint64, ops int) map[string]int {
 	// Odd seeds run as the real server does now: the room waits for a
 	// seated player to press G (Session.Start).
 	cfg.ManualStart = seed%2 == 1
+	// Each third seed plays a pre-move at once, as before the delay.
+	if seed%3 == 2 {
+		cfg.PreMoveDelay = 0
+	}
 	c := &stab{
 		t: t, rng: rng, cfg: cfg,
 		live:      map[string]*Session{},
@@ -332,15 +343,52 @@ func (c *stab) checkPreMove(r *Room, s *Session, who string, snap Snapshot) {
 			c.fail("%s: Me.PreMove %d outside the hand (InHand %v, Runout %v, seat %d)", who, snap.Me.PreMove, v.InHand, v.Runout, v.MySeat)
 		case !v.Seats[v.MySeat].InHand || v.Seats[v.MySeat].Folded || v.Seats[v.MySeat].AllIn:
 			c.fail("%s: Me.PreMove %d for a player with no decision: %+v", who, snap.Me.PreMove, v.Seats[v.MySeat])
+		case v.ToAct == v.MySeat && !r.preMoveWaits(s.key):
+			c.fail("%s: Me.PreMove %d stays on the own turn with no delay timer", who, snap.Me.PreMove)
 		case v.ToAct == v.MySeat:
-			c.fail("%s: Me.PreMove %d stays on the own turn", who, snap.Me.PreMove)
+			c.seen["pre-move waits"]++
 		}
 	}
 	for key, pm := range r.preMoves {
 		kv := r.table.View(key)
-		if pm.hand != kv.HandNumber || pm.street != kv.Street || !r.canPreMove(key, kv) {
+		// During the delay the owner is the player to act, so canPreMove
+		// is false. The pre-move must still be for this street and for a
+		// player who can act.
+		ok := r.canPreMove(key, kv) || (r.preMoveWaits(key) && liveWithChips(kv, key))
+		if pm.hand != kv.HandNumber || pm.street != kv.Street || !ok {
 			c.fail("%s: the room keeps the pre-move %+v of %s in hand %d %v", who, pm, key, kv.HandNumber, kv.Street)
 		}
+	}
+	c.checkPreMoveTimer(r, s, who, snap)
+}
+
+// checkPreMoveTimer checks the pre-move delay timer: it runs only for the
+// player to act who holds a pre-move, in the turn that started it, with
+// Config.PreMoveDelay > 0 and no more than that delay left. The owner gets
+// no turn alert while it runs.
+func (c *stab) checkPreMoveTimer(r *Room, s *Session, who string, snap Snapshot) {
+	if r.preMoveAt.IsZero() {
+		if r.preMoveFor != "" {
+			c.fail("%s: no delay timer, but preMoveFor is %q", who, r.preMoveFor)
+		}
+		return
+	}
+	id, ok := r.table.ToAct()
+	_, held := r.preMoves[r.preMoveFor]
+	switch {
+	case r.cfg.PreMoveDelay <= 0:
+		c.fail("%s: a delay timer runs with PreMoveDelay %v", who, r.cfg.PreMoveDelay)
+	case !ok || id != r.preMoveFor:
+		c.fail("%s: the delay timer is for %q, the player to act is %q (%v)", who, r.preMoveFor, id, ok)
+	case !held:
+		c.fail("%s: the delay timer is for %q, who holds no pre-move", who, r.preMoveFor)
+	case r.turnFor != r.preMoveFor || r.turnSeq != r.preMoveSeq:
+		c.fail("%s: the delay timer is for turn %d of %q, the turn is %d of %q", who, r.preMoveSeq, r.preMoveFor, r.turnSeq, r.turnFor)
+	case r.preMoveAt.Sub(r.now()) > r.cfg.PreMoveDelay:
+		c.fail("%s: the delay timer ends at %v, more than %v from now %v", who, r.preMoveAt, r.cfg.PreMoveDelay, r.now())
+	}
+	if s.key == r.preMoveFor && snap.Alert != "" {
+		c.fail("%s: alert %q while the own pre-move waits", who, snap.Alert)
 	}
 }
 

@@ -69,14 +69,18 @@ func (m *model) screen(w, h int) string {
 			body = table
 		}
 	}
-	if m.mode == modeSit {
-		// The picker covers the middle of the table; in full mode the
-		// panel stays free.
+	if m.mode == modeSit || m.mode == modeStakes {
+		// The picker and the settings box cover the middle of the table;
+		// in full mode the panel stays free.
 		areaW := w
 		if full {
 			areaW = w - min(max(w*3/10, 30), 46) - 1
 		}
-		body = overlay(body, clip(m.pickerBox(areaW), areaW, bodyH), areaW, bodyH)
+		box := m.pickerBox
+		if m.mode == modeStakes {
+			box = m.settingsBox
+		}
+		body = overlay(body, clip(box(areaW), areaW, bodyH), areaW, bodyH)
 	}
 	return m.header(w) + "\n" + fixHeight(body, bodyH) + "\n" + strings.Join(footer, "\n")
 }
@@ -170,9 +174,10 @@ func (m *model) mainLine(w int, full bool) (string, string) {
 	case modeRaise:
 		return m.raiseLine(w, full)
 	case modeSit:
-		me := m.snap.Me
-		return st.gold.Render("Sit down with") + " " + m.btn("1", "Buy-in "+chips(m.snap.Config.StartingStack)) +
-			"  " + m.btn("2", "Whole bank "+chips(me.Bank)), ""
+		return m.sitLine(), ""
+	}
+	if m.mode == modeStakes {
+		return m.settingsLine(w), ""
 	}
 	if m.snap.Table.Legal != nil {
 		return m.actionBar(w), m.potOdds()
@@ -196,6 +201,11 @@ func (m *model) actionBar(w int) string {
 	l := m.snap.Table.Legal
 	me, _ := m.mySeat()
 	parts := []string{st.gold.Render("YOUR TURN")}
+	// leads are the forms of the first part, longest first. The room waits
+	// to play the pre-move (batch 16 pre-move delay): the pre-move shows in
+	// place of "YOUR TURN", with its cancel key. The other keys still act,
+	// so the buttons stay.
+	leads := parts[:1:1]
 	if m.acting {
 		parts = append(parts, st.dim.Render("sending…"))
 	} else {
@@ -225,21 +235,35 @@ func (m *model) actionBar(w int) string {
 				parts = append(parts, m.btn("A", label))
 			}
 		}
+		if pl := m.preMoveLeads(); pl != nil {
+			leads = pl
+		}
+	}
+	bar := func(lead, sep string, more ...string) string {
+		return strings.Join(append(append([]string{lead}, parts[1:]...), more...), sep)
 	}
 	// The E hint must not push the line past w. Try the full hint, then
-	// narrower gaps, then the hint without the count. The acting seat
-	// also shows the clock, so the timer bar here leaves first.
+	// a shorter lead, then narrower gaps, then the hint without the count.
+	// The last lead is no wider than "YOUR TURN", so the hint shows at each
+	// width where it shows on a normal turn. The acting seat also shows the
+	// clock, so the timer bar here leaves first.
 	if labels := m.extendLabels(); labels != nil && !m.acting {
 		for _, label := range labels {
-			for _, sep := range []string{"   ", "  "} {
-				left := strings.Join(append(parts[:len(parts):len(parts)], m.btn("E", label)), sep)
-				if lipgloss.Width(left) <= w {
-					return m.withTimer(left, w)
+			for _, lead := range leads {
+				for _, sep := range []string{"   ", "  "} {
+					if left := bar(lead, sep, m.btn("E", label)); lipgloss.Width(left) <= w {
+						return m.withTimer(left, w)
+					}
 				}
 			}
 		}
 	}
-	return m.withTimer(strings.Join(parts, "   "), w)
+	for _, lead := range leads {
+		if left := bar(lead, "   "); lipgloss.Width(left) <= w {
+			return m.withTimer(left, w)
+		}
+	}
+	return m.withTimer(bar(leads[len(leads)-1], "   "), w)
 }
 
 // withTimer adds the timer bar on the right of the action bar when it fits.
@@ -581,7 +605,15 @@ func (m *model) hintsLine(w int) string {
 	case modeProfile, modeRename, modeLink:
 		hs = []rankedHint{{"Esc", "close", 0}}
 	case modeSit:
-		hs = []rankedHint{{"1/2", "pick", 0}, {"↑/↓", "move", 2}, {"Enter", "sit", 0}, {"Esc", "cancel", 0}}
+		for _, h := range m.sitHints(m.snap.Me.Resit != nil) {
+			drop := 0
+			if h.key == "↑/↓" {
+				drop = 2 // The first hint to go from a narrow line.
+			}
+			hs = append(hs, rankedHint{h.key, h.label, drop})
+		}
+	case modeStakes:
+		hs = []rankedHint{{"↑/↓", "choose", 2}, {"0-9", "type", 1}, {"Enter", "save", 0}, {"Esc", "cancel", 0}}
 	default:
 		me, seated := m.mySeat()
 		switch {
@@ -611,7 +643,13 @@ func (m *model) hintsLine(w int) string {
 			hs = append([]rankedHint{{"G", "start", 0}}, hs...)
 		}
 		hs = append(hs, rankedHint{"D", "stats", 2}, rankedHint{"T", "chat", 3}, rankedHint{"Tab", "panel", 5},
-			rankedHint{"M", "profile", 4}, rankedHint{"?", "help", 0}, rankedHint{"Q", "quit", 1})
+			rankedHint{"M", "profile", 4})
+		if m.canSettings() {
+			// Only an admin sees U, and only between hands (batch 17).
+			// It leaves the line first.
+			hs = append(hs, rankedHint{"U", "settings", 6})
+		}
+		hs = append(hs, rankedHint{"?", "help", 0}, rankedHint{"Q", "quit", 1})
 	}
 	return m.fitHints(prefix, hs, w)
 }
@@ -641,6 +679,12 @@ func (m *model) helpView(w, h int) string {
 	if m.snap.Me.Host {
 		dashHelp = "stats · fun · settle up · host (Tab, Enter)"
 	}
+	dashRow := hint{"D", dashHelp}
+	if m.snap.Me.Admin {
+		// The 80x24 help has no free line: U shares the row of D
+		// (batch 17).
+		dashRow = hint{"D / U", dashHelp + " / table settings"}
+	}
 	rows := []hint{
 		{"F", "fold · before your turn: check/fold"},
 		{"C / K", "check or call · before your turn: call any"},
@@ -669,7 +713,7 @@ func (m *model) helpView(w, h int) string {
 		{"H", "rabbit hunt, after everyone folded"},
 		{"1 2 3", "show left / right / both cards, after a win or a fold"},
 		{"", ""},
-		{"D", dashHelp},
+		dashRow,
 		{"M N I P", "profile · alerts on/off · hand rankings · screenshot"},
 		{"T / Tab", "chat (or /) · switch log / chat / players"},
 		{"Cmd+⌫/^H", "panic: hide the game on every screen"},

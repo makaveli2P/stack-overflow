@@ -303,6 +303,8 @@ func parseState(data []byte, path string, now time.Time) (*state, bool, error) {
 	default:
 		return nil, false, fmt.Errorf("read state %s: unknown version %d", path, version)
 	}
+	// json.Unmarshal ignores a field that state does not have, for example
+	// the table_settings of a test build of batch 17. Keep it so.
 	var f stateFile
 	if err := json.Unmarshal(data, &f); err != nil {
 		return nil, false, fmt.Errorf("read state %s: %w", path, err)

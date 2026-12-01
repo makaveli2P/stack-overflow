@@ -293,31 +293,59 @@ as "Joe". Push `M` to change your name.
 | `-port` | `2222` | The SSH port. |
 | `-shot-port` | `2280` | The web port for the screenshot links of the `P` key. `0` turns screenshots off. It must not be the same as `-port`. See [Screenshots](#screenshots). |
 | `-seats` | `9` | The number of seats (2 to 10). |
-| `-sb` | `5` | The small blind. |
+| `-sb` | `5` | The small blind. See [Table settings](#table-settings). |
 | `-bb` | `10` | The big blind. |
-| `-stack` | `1000` | The chips for each buy-in and rebuy. |
+| `-stack` | `1000` | The chips for each buy-in and rebuy (10 big blinds or more, and a multiple of `-chips-per-unit`). With the defaults, a buy-in costs ₹200. |
 | `-timeout` | `60s` | The turn clock. `0` turns the clock off. |
 | `-next-hand` | `20s` | The pause between hands. |
 | `-autostart` | off | Deal as soon as 2 players can play. Without it, the table waits until a seated player pushes `G`. See [Start the game](#start-the-game). |
 | `-runout-delay` | `3s` | The pause before each street of an all-in run-out. `0` deals the board at once. See [All-in run-out](#all-in-run-out). |
+| `-premove-delay` | `1s` | The pause from the start of a turn to the play of the pre-move of that player. `0` plays the pre-move at once. A negative value is an error. See [Pre-move](#pre-move). |
 | `-extensions` | `3` | The number of time extensions that each player gets for one server run. `0` turns the extensions off. |
 | `-extension-time` | `30s` | The time that one extension adds to the turn clock. |
 | `-rabbit-hunts` | `3` | The number of rabbit hunts that each player gets for one server run. `0` removes the limit. A negative value stops the server with exit code 64. See [Rabbit hunt and show](#rabbit-hunt-and-show). |
 | `-chips-per-unit` | `5` | The number of chips for one unit of money (1 or more). An open period that has chips keeps the rate of the state file. See [Money and settle up](#money-and-settle-up). |
 | `-currency` | `₹` | The currency symbol for settle-up. |
-| `-admin` | (none) | The players that can mark the period settled, with commas between them. Each entry is a credential: `SHA256:<key fingerprint>` or `pin:<login>`. A display name does not work. See [Admins](#admins). |
+| `-admin` | (none) | The players that can mark the period settled and change the table settings, with commas between them. Each entry is a credential: `SHA256:<key fingerprint>` or `pin:<login>`. A display name does not work. See [Admins](#admins). |
 | `-state` | `~/.stack-overflow/state.json` | The state file. |
 | `-hostkey` | `~/.stack-overflow/host_ed25519` | The SSH host key. |
 | `-password` | (none) | A shared table password. See [Password](#password). |
 | `-version` | | Print the version and stop. |
 
 The server checks the flags before it opens a file or the port: 2 to 10
-seats, a small blind of 1 or more, a big blind not less than the small
-blind, a stack not less than the big blind, a port from 1 to 65535, a
-`-shot-port` from 0 to 65535 that is not the same as `-port`, and an IP
-address (or `localhost`) for `-host`. A bad value stops the server with
-a message and exit code 64. A port that another program uses stops the
-server before it shows the join command.
+seats, a port from 1 to 65535, a `-shot-port` from 0 to 65535 that is
+not the same as `-port`, and an IP address (or `localhost`) for `-host`.
+
+The table flags (`-sb`, `-bb`, `-stack` and `-chips-per-unit`) must
+follow the rules of the [Table settings](#table-settings) box. The check
+uses the default of each flag that you do not type:
+
+- The small blind is 1 or more.
+- The big blind is the same as the small blind or more, and 1,000,000 or
+  less.
+- The stack is 10 big blinds or more, and 10,000,000 chips or less.
+- The stack is a multiple of `-chips-per-unit`, so that a buy-in costs a
+  whole amount of money.
+
+For example, `-bb 200` alone stops the server, because the default stack
+of 1,000 chips is less than 10 big blinds. Type `-bb 200 -stack 2000`.
+`-chips-per-unit 3` alone also stops the server, because 1,000 is not a
+multiple of 3. Type `-stack 999` or `-stack 1002` with it. The message
+starts with the name of the flag:
+
+```
+-stack: the buy-in must be 10 big blinds or more: use 2,000 chips or more (got -sb 5 -bb 200 -stack 1000 -chips-per-unit 5)
+Type "stack-overflow -h" to see the flags.
+```
+
+A bad value stops the server with a message and exit code 64. A port
+that another program uses stops the server before it shows the join
+command.
+
+The host can change the buy-in and the blinds in the game. A change lasts
+until the server stops. Each start uses the flags, or their defaults
+(blinds 5/10 and a buy-in of 1,000 chips = ₹200). See
+[Table settings](#table-settings).
 
 Example:
 
@@ -328,7 +356,8 @@ Example:
 
 ### Admins
 
-An admin can mark the period settled. The host is always an admin. To make
+An admin can mark the period settled and change the
+[table settings](#table-settings). The host is always an admin. To make
 another player an admin, give the credential that the player logs in with:
 
 - `SHA256:<fingerprint>` for a player with an SSH key. The game compares
@@ -415,6 +444,7 @@ becomes all-in, and the editor shows "ALL-IN" before you push Enter.
 | `1` | Show your left card. The winner of a hand without a showdown can do this. A player who folded in the hand can do this too. See [Show a folded hand](#show-a-folded-hand). |
 | `2` | Show your right card. |
 | `3` | Show both cards. |
+| `U` | Open the table settings: change the buy-in and the blinds. Only the host and the admins can do this. It also works before the first hand. See [Table settings](#table-settings). |
 
 ### After you fold, during the hand
 
@@ -442,7 +472,7 @@ Push the same key again to cancel. Push the other key to change the choice.
 
 | Key | Action |
 |---|---|
-| `S` | Sit down (when you watch). With chips in your bank, a picker opens. See [Sit down and buy back in](#sit-down-and-buy-back-in). |
+| `S` | Sit down (when you watch). With chips in your bank, a picker opens. See [Sit down and buy back in](#sit-down-and-buy-back-in). After a change of the stakes, `S` opens the "STAKES CHANGED" box again. See [Table settings](#table-settings). |
 | `O` | Sit out, or play again. |
 | `B` | Buy back in (when you have no chips). The chips come from your bank first. |
 | `L` | Leave your seat. During a hand, the game asks first and folds your hand. |
@@ -656,7 +686,8 @@ seat, your stack goes back to the bank.
 Push `S` to sit down. You get the first open seat.
 
 - When your bank is empty, you buy in at once for one buy-in (`-stack`
-  chips).
+  chips, or the buy-in that the host set; see
+  [Table settings](#table-settings)).
 - When your bank holds chips, a picker opens over the table:
 
 ```
@@ -711,7 +742,8 @@ time with `-extension-time`.
 ## Pre-move
 
 When you are in the hand and it is not your turn, you can choose your
-action before your turn comes. On your turn, the server plays it at once.
+action before your turn comes. The server plays it about 1 second after
+your turn comes. The host sets this pause with `-premove-delay`.
 
 - **Check/Fold** (`F`): the server checks for you if it can, and folds if
   it cannot.
@@ -719,20 +751,40 @@ action before your turn comes. On your turn, the server plays it at once.
   calls if it cannot. The call can be any amount. If the call is more
   than your stack, you go all-in.
 - Push the same key again to cancel. Push the other key to change the
-  choice. On your turn, `F` and `C` fold and check or call as usual.
+  choice. On your turn, `F` and `C` fold and check or call as usual. Only
+  during the pause before the pre-move plays (see below), the key of your
+  pre-move cancels it and does not act.
 - The status line shows your choice, for example
   "Pre-move: Call any (40 now) · C again cancels". "40 now" is the amount
   to call now. When the call takes your whole stack, the line says
   "(50 now, all-in)". The amount can change before your turn. Your seat says
   "call any" or "check/fold".
+- During that second, your turn is a normal turn for the other players:
+  they see your turn and your turn clock. So they cannot see that you
+  chose a pre-move. You get no bell and no notification, because you
+  chose the action already.
+- During that second, the action bar shows "Pre-move: Call any ·
+  playing… · C cancels" (or "Pre-move: Check/Fold · playing… · F
+  cancels") in place of "YOUR TURN". A narrow window shows a shorter
+  form, for example "Call any · C cancels" or "Call any…".
+- During that second, the key of your pre-move cancels it and does not
+  act: `F` for Check/Fold, `C` or `K` for Call any. So `F` does not fold
+  when a check is free. Your turn then continues as a normal turn, and
+  the next push of the key acts. The other action keys act as usual: your
+  action wins and the server deletes the pre-move. For example, `C` with
+  a Check/Fold pre-move checks or calls.
+- `R` or `B` (the amount box), the first `A` (the all-in) and `E` (a
+  time extension) also cancel the pre-move, so it does not play while you
+  choose.
 - Only you see your pre-move. When it plays, the log shows a normal line,
-  for example "Bob calls 40". No turn clock runs and no turn alert comes.
+  for example "Bob calls 40".
 - A pre-move is for one street. A new card on the board cancels it. The
   game also cancels it when the hand ends, when you fold or go all-in,
   when you leave the seat, and when your connection stops.
-- If your connection stops before your turn, the server checks or folds
-  for you as usual (see [Turn clock and disconnects](#turn-clock-and-disconnects)).
-  It does not call for you.
+- If your connection stops before your turn or during that second, the
+  server checks or folds for you at once, as usual (see
+  [Turn clock and disconnects](#turn-clock-and-disconnects)). It does not
+  call for you.
 - You cannot choose a pre-move during an all-in run-out.
 
 ## Your hand
@@ -761,7 +813,8 @@ or show the box.
 
 ## Alerts
 
-When it is your turn, the game rings the terminal bell. When 5 seconds are
+When it is your turn, the game rings the terminal bell. A turn that starts
+with your pre-move gives no bell (see [Pre-move](#pre-move)). When 5 seconds are
 left on your clock, it rings again. After a time extension, it can ring
 again when 5 seconds are left on the new time.
 
@@ -918,6 +971,117 @@ to zero, keeps the lifetime stats, and adds the period to the history.
 Before it does this, the server makes a backup of the state file. If it
 cannot make the backup, it refuses to settle. The table then waits for a
 new start: the players sit down again, and one of them pushes `G`.
+
+## Table settings
+
+The host can change the buy-in and the blinds while the server runs. An
+admin can do this too (see [Admins](#admins)). The defaults are a buy-in
+of 1,000 chips (₹200) and blinds of 5/10. A change lasts until the server
+stops (see "After a restart" below).
+
+1. Wait until the hand ends. Before the first hand, you can do this at
+   any time.
+2. Push `U`. The "TABLE SETTINGS" box opens with the values in use now.
+   In this example, the host typed a buy-in of 2,000 chips and blinds of
+   10/20:
+
+   ```
+   ╭─ TABLE SETTINGS ───────────────────────────╮
+   │                                            │
+   │   Buy-in              2,000  chips = ₹400  │
+   │   Small blind            10                │
+   │ ▸ Big blind             20▏                │
+   │                                            │
+   │ ↑/↓ choose · 0-9 type · Enter save         │
+   │ ⌫ delete · Esc cancel                      │
+   ╰────────────────────────────────────────────╯
+   ```
+
+3. Push `↑` or `↓` to choose a line. `Tab` and `Shift+Tab` also move
+   between the lines. Then type the new number. The first digit replaces
+   the number, and the next digits go after it. `⌫` deletes one digit,
+   and `Ctrl+U` clears the line. The money value of the buy-in changes as
+   you type.
+4. Push Enter to save. While the server saves, the box shows "Saving…".
+   Push Esc to close the box with no change.
+
+During a hand, `U` does not open the box. The notice line says
+"Settings: wait for the hand to end.". When a hand starts while the box is
+open, the box closes with the same notice, and the typed values go. For
+other players, `U` does nothing.
+
+**The rules.** When a value breaks a rule, the box shows the reason and
+stays open.
+
+- The small blind is 1 or more.
+- The big blind is the same as the small blind or more, and 1,000,000 or
+  less.
+- The buy-in is 10 big blinds or more, and 10,000,000 chips or less. With
+  blinds of 10/20, the smallest buy-in is 200 chips.
+- The buy-in is a multiple of `-chips-per-unit` (5 with the defaults), so
+  that it costs a whole amount of money. For example, 1,005 chips is
+  correct, and 1,003 chips is not. The rule uses the money rate of the
+  open period (see [Money and settle up](#money-and-settle-up)). The rule
+  applies only to a new buy-in. When the open period keeps an other rate
+  from the state file, you can still change only the blinds.
+
+**What changes.**
+
+- Every player at the table stands up, also the host and the players who
+  sit out. Each stack goes back to the bank of its player. No chips go
+  away, and the money of each player does not change.
+- The next buy-in, rebuy and top-up use the new buy-in. The sit-down
+  picker shows it.
+- The next hand posts the new blinds. The top of the table shows them at
+  once.
+- The log shows one line for all players, for example
+  `Alice changed the stakes to 10/20, buy-in 2,000 chips (₹400). Everyone
+  sits again.` When nobody sits at the table, the line names only the
+  values that changed, for example `Alice set the buy-in to 2,000 chips
+  (₹400) and the blinds to 10/20`.
+- The next hand starts only when 2 players sit again. With `-autostart`,
+  the pause before the next hand starts then. Without it, a seated player
+  pushes `G` again.
+- Settle-up counts the chips that each player bought, not a number of
+  buy-ins. So a change in the middle of a period keeps the balances
+  correct. For example, Bob buys in for 1,000 chips (₹200). The host
+  then changes the buy-in to 2,000, and Carol buys in for 2,000 chips
+  (₹400).
+
+**Sit again.** When the stakes change, each player who stood up sees the
+"STAKES CHANGED" box. It tells who changed the stakes and the new values,
+and it has the options of the sit-down picker:
+
+```
+╭─ STAKES CHANGED ────────────────────────────╮
+│ Alice changed the stakes:                   │
+│ blinds 10/20 · buy-in 2,000 chips (₹400)    │
+│                                             │
+│ ▸ 1  Buy-in  2,000 · 1,450 stays in bank    │
+│   2  Whole bank  3,450                      │
+│                                             │
+│ 1/2 pick · ↑/↓ move · Enter sit · Esc watch │
+╰─────────────────────────────────────────────╯
+```
+
+- Push `1` or `2` to sit again in your old seat. The room keeps that seat
+  for you, so another player cannot take it.
+- Push Esc to watch. Your seat is then free for other players. To sit
+  later, push `S`.
+- When you type in the chat or another box is open, the box waits. It
+  opens when you close the chat or the other box. While the room keeps
+  your seat, `S` opens the box again.
+- The room stops to keep your seat when you sit in another seat, when you
+  push Esc, when you leave the game, and when the host marks the period
+  settled. A player who is not connected at the change gets no kept seat.
+- When the stakes change again before you sit, the box shows the newest
+  values.
+
+**After a restart.** A change lasts until the server stops. The server
+does not save the settings in the state file. Each start uses the
+`-sb`, `-bb` and `-stack` flags, or their defaults: blinds of 5/10 and a
+buy-in of 1,000 chips (₹200). To start with other stakes each time, type
+the flags, for example `./bin/stack-overflow -sb 10 -bb 20 -stack 2000`.
 
 ## Rabbit hunt and show
 

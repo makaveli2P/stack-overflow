@@ -1343,8 +1343,9 @@ rule of batch 14 and the V key.
 ## Batch 16: pre-move (check/fold and call any)
 
 A player in the hand can choose the action before the turn comes. The
-room plays that action at the start of the player's turn. So a player
-who knows the action does not wait for the turn.
+room plays that action when the player's turn comes, after a short delay
+(see "Pre-move delay" below). So a player who knows the action does not
+wait for the turn.
 
 ### The keys
 
@@ -1380,17 +1381,20 @@ who knows the action does not wait for the turn.
 
 ### The rules
 
-1. The server plays the pre-move in `Room.step`, at the same point where
-   it plays `DefaultAction` for an away player. No delay, no turn clock
-   and no turn alert come. The log shows the normal action line, for
-   example `Bob calls 40`. The other players cannot see that a pre-move
-   existed or fired.
+1. With `Config.PreMoveDelay` 0, the server plays the pre-move in
+   `Room.step`, at the same point where it plays `DefaultAction` for an
+   away player. Then no turn clock and no turn alert come. With a delay
+   (the default is 1s), the turn starts as a normal turn and the tick
+   plays the pre-move when the delay ends (see "Pre-move delay"). The log
+   shows the normal action line, for example `Bob calls 40`. The other
+   players cannot see that a pre-move existed or fired.
 2. A pre-move fires one time only. The room deletes it before the engine
    action. When the engine refuses the action, the turn of the player
    starts as normal.
 3. A pre-move is for one street. A new street deletes every pre-move.
 4. The room also deletes a pre-move when the hand ends or a new hand
-   starts, when the player folds or goes all-in, when the player stands
+   starts, when the player acts (`Session.Act`), when the player folds or
+   goes all-in, when the player stands
    up or leaves the seat, when an admin marks the period settled, and
    when the player links a PIN profile (the old key and the new key). A
    disconnect during the hand also deletes it.
@@ -1417,6 +1421,9 @@ who knows the action does not wait for the turn.
 - `ErrCannotPreMove`: no live hand, a run-out, the caller is not dealt
   in or folded or is all-in, it is the caller's turn now, or the kind is
   unknown.
+- `Config.PreMoveDelay time.Duration` (added with the pre-move delay):
+  the pause from the start of a turn to the play of the pre-move. 0 plays
+  it at once. NewRoom refuses a negative value.
 - The TUI `session` interface (tui/model.go), `fakeSession` and
   `nopSession` get `SetPreMove`.
 
@@ -1434,11 +1441,117 @@ who knows the action does not wait for the turn.
 - In `step`, the away check comes first: `dropPreMove`, then
   `actDefault`. Next, `firePreMove` plays the pre-move. It picks Check
   when a check is legal. Else it picks Call for Call any and Fold for
-  Check/Fold. Then it calls `newTurn`, as `actDefault` does. `setClock`
-  and `setTurn` do not run for that player.
+  Check/Fold. Then it calls `newTurn`, as `actDefault` does. With
+  `PreMoveDelay` 0, step calls `firePreMove` at once, and `setClock` and
+  `setTurn` do not run for that player. With a delay, step runs
+  `setClock` and `setTurn` as for a normal turn, and then
+  `schedulePreMove` starts the delay timer.
 - `endHand`, `startHand` and `markSettled` delete all pre-moves.
   `standUp`, `linkPIN` (the old key and the target key) and
   `handleClose` (a disconnect during the hand) call `dropPreMove`.
+
+### Pre-move delay
+
+Before the delay, a pre-move played in the same instant as the turn
+came. The other players saw an action with no thinking time, so they knew
+that a pre-move existed. The delay hides it: the turn looks like a normal
+turn, and the action comes about 1 second later.
+
+- Flag `-premove-delay duration`, default `1s`, help text "pause before a
+  pre-move plays (0 plays it at once)". A negative value is an error, as
+  for the other duration flags. The value goes to
+  `Config.PreMoveDelay`. The start banner does not show it, as it does
+  not show `-runout-delay`.
+- `Room.preMoveAt` is the time at which the pre-move plays.
+  `Room.preMoveFor` is the key of the player, and `Room.preMoveSeq` is
+  the `turnSeq` of the turn that started the delay. This is the same
+  timer method as `runoutAt` and `nextHandAt`: a time field, a check in
+  `tick`, and the early return of `tick` knows the field.
+
+The rules:
+
+1. When the turn comes to a player with a stored pre-move and the delay
+   is more than 0, the turn starts as a normal turn: the seat shows the
+   turn, `setClock` starts the turn clock and `setTurn` starts the turn.
+   Then `schedulePreMove` sets `preMoveAt` to now plus the delay.
+2. When `preMoveAt` comes, `tick` calls `playDuePreMove`. It plays the
+   pre-move only when the player to act is `preMoveFor`, the turn is
+   still the turn `preMoveSeq`, and the player is not away. The play is
+   `firePreMove`: the same choice of Check, Call or Fold, one time only,
+   the normal log line, then `newTurn`. The tick runs once each second,
+   so with the default of 1s the play comes 1 to 2 seconds after the turn
+   starts.
+3. The owner of the pre-move gets no turn alert and no bell for this
+   turn. The turn alert comes from the server: `Room.alertFor` sets
+   `Snapshot.Alert` to `"turn"` when `turnSeq` changes for the player to
+   act, and the TUI (`alertCmd`) rings the bell for that cue. While the
+   delay timer runs for the player, `alertFor` marks the turn as cued
+   and returns no cue. The TUI also sends no bell while `Legal` is set
+   and `Me.PreMove` is not `PreMoveNone`. A cancel during the delay
+   gives no turn alert either, because the player is at the keyboard.
+   The `"hurry"` alert still comes after a cancel.
+4. An own action wins. `Session.Act` deletes the pre-move of the player
+   after each action that the engine takes, also outside the delay. So a
+   pre-move cannot play later in the same street, after a raise of
+   another player gives the turn back.
+5. During the delay the player can cancel (`SetPreMove(PreMoveNone)`).
+   The turn is then a normal turn with the clock that runs already. A
+   new or changed pre-move on the own turn is still refused with
+   `ErrCannotPreMove`. A time extension (`handleExtend`) is an own
+   decision too: it calls `dropPreMove`, which deletes the pre-move and
+   stops the timer, so the pre-move does not play after the extension.
+6. A disconnect during the delay: the away rule acts at once
+   (`DefaultAction`), as before. `handleClose` calls `dropPreMove`, which
+   also stops the timer.
+7. The room stops the timer each time the pre-move goes or the turn
+   moves: a play, an own action, a cancel, a disconnect, a stand-up, the
+   end of the hand, a new hand, a new street (`prunePreMoves`), a settle
+   and `linkPIN`. `dropPreMove` stops the timer when it is for that key;
+   `clearPreMoves` deletes all pre-moves and stops the timer;
+   `prunePreMoves` stops the timer when the pre-move of its player is
+   gone. `schedulePreMove` stops the timer when another player must act.
+   The check of the key and the `turnSeq` at the play makes sure that
+   the timer never plays a pre-move for another player or another turn.
+8. The turn clock runs during the delay. The delay is shorter than any
+   sane turn clock. One tick can find both times due (a slow tick). Then
+   `tick` runs the earlier one first; at the same time, the timeout runs
+   first. Only one action comes for the turn. The timeout deletes the
+   pre-move before the timeout action. A played pre-move calls
+   `newTurn`, which clears `clockFor`, so the timeout then finds no clock
+   of the turn and does nothing; the next player gets a full clock.
+
+The TUI, on the own turn while the delay runs (`Legal` is set and
+`Me.PreMove` is not `PreMoveNone`):
+
+- The action bar starts with `Pre-move: Call any · playing… · C cancels`
+  (or `Pre-move: Check/Fold · playing… · F cancels`) in place of `YOUR
+  TURN`. The shorter forms are `Pre-move: Call any · C cancels`, `Call
+  any · C cancels`, then `Call any…`. `Check/Fold…` is wider than `YOUR
+  TURN`, so the last form for Check/Fold is `Pre-move…`. The TUI tries
+  the forms with the E hint first, so the bar fits and shows the E hint
+  at each width where the normal turn bar does. At 90 columns and more,
+  the bar shows the cancel key. The buttons stay. After a key press that
+  acts, the bar shows `YOUR TURN` and `sending…`, as before.
+- The key of the stored pre-move cancels it and does not act
+  (`waitingKey`): `F` for Check/Fold, `C` or `K` for Call any. Before
+  this rule, `F` sent a real fold, also when a check was free. The turn
+  then continues as a normal turn. The other key acts: for example, `C`
+  with a Check/Fold pre-move checks or calls.
+- `R` and `B` (the amount editor), the first `A` (the all-in arm) and `E`
+  (a time extension, only when the E hint shows) send
+  `SetPreMove(PreMoveNone)` first (`stopWaitingPreMove`). Without the cancel, the pre-move plays 1 to 2
+  seconds later: it closes the editor, or it uses the turn after the
+  extension.
+- The TUI uses `Me.PreMove` from the room for this state, not the kind
+  of a `SetPreMove` call with no answer yet. A key press that comes to
+  the room after the turn starts gets `ErrCannotPreMove`, so the turn is
+  a normal turn with the bell. The one exception is a cancel with no
+  answer yet: the room always accepts a cancel, so the wait ends in the
+  TUI at once. The bar shows `YOUR TURN`, and the next press of the key
+  acts.
+- The preview has three fixtures for this state:
+  `pre-move call any, playing`, `pre-move check/fold, playing` and
+  `pre-move call any, playing, short stack`.
 
 ### Batch 16 build notes
 
@@ -1453,3 +1566,347 @@ who knows the action does not wait for the turn.
   not the player's turn.
 - A disconnect deletes the pre-move. A player who connects again before
   the turn sees `PreMoveNone` and must choose again.
+- Pre-move delay tests: internal/server/premovedelay_test.go
+  (`TestPreMoveDelay...` and `TestPreMoveOwnActionDeletes`). Each test
+  failed once with a code change that breaks its rule, for example: no
+  `preMoveAt` in the early return of `tick`, no alert check in
+  `alertFor`, no `dropPreMove` in `Session.act`, and the pre-move check
+  before the timeout in `tick`. The old tests in premove_test.go use a
+  delay of 0, so they still check the play at once.
+  `TestPreMoveDelayEarlierThanTimeout` (both times due in one tick, the
+  pre-move first) failed with the timeout always first, and
+  `TestPreMoveDelayTimeoutFirst` failed with the pre-move always first.
+  `TestPreMoveDelayExtend` failed with no `dropPreMove` in
+  `handleExtend`.
+- The card stability test runs 2 of 3 seeds with the default delay of 1s
+  and each third seed with a delay of 0. `checkPreMoveTimer` checks each
+  snapshot: the timer runs only for the player to act, in the turn that
+  started it, while that player holds a pre-move, with no more than the
+  delay left. The owner gets no alert while it runs. `checkPreMove`
+  accepts `Me.PreMove` on the own turn only while the timer runs.
+- TUI tests: internal/tui/batch16_test.go (`TestPreMovePlayingBar`,
+  `TestPreMovePlayingBarWidths`, `TestPreMovePlayingNoBell`,
+  `TestPreMoveMyTurnUnchanged`, `TestPreMoveWaitingKey` for the cancel
+  key, and `TestPreMoveWaitingDecisionKeys` for R, B, A and E during the
+  delay). Each new test failed once with a break of its rule: no
+  `waitingKey`, no cancel in `openRaise`, `allIn` or `extend`, no cancel
+  key in the leads, and no end of the wait at a cancel with no answer.
+- cmd/stack-overflow/main_test.go: `TestPreMoveDelayFlag`.
+
+## Batch 17: table settings
+
+The host can change the buy-in and the blinds in the game, while the
+server runs. Before batch 17, only the flags `-stack`, `-sb` and `-bb` set
+them, at the start. The host changes them before the game starts or
+between hands. A change lasts until the server stops. Each start uses the
+flags, or their defaults: a buy-in of 1,000 chips (₹200 at 5 chips for
+₹1) and blinds of 5/10.
+
+This batch prepares the rooms feature (GitHub issue #3: each room has a
+name, blinds, a buy-in and seats). `TableSettings` is the unit that a room
+will own. The room of today has one set.
+
+### The key
+
+- `U` opens the "Table settings" overlay. Only an admin can open it:
+  the host, or a player whose credential is in `-admin` (`Me.Admin`, the
+  same check as "Mark everything settled"). `Me.Host` alone does not open
+  it.
+- The reason for `U`: no other key of the table screen uses it. It is a
+  plain ASCII letter at the same position on QWERTY, QWERTZ and AZERTY, so
+  it works in every terminal. It is far from the action keys F, C, R, B
+  and A, so a host who pushes the wrong key does not act by mistake. The
+  build does not use Ctrl+S or Ctrl+Q, because they are terminal flow
+  control, and it does not use Ctrl+H, because Ctrl+H is the panic key.
+- For a player who is not an admin, `U` does nothing: no box, no notice,
+  no hint and no help row.
+- During a live hand, also during a paused run-out, the key does not open
+  the overlay. The notice line says `✗ Settings: wait for the hand to
+  end.`. When a hand starts while the box is open, the box closes with the
+  same notice, so the action keys work again. A running call keeps the box
+  open until its answer comes. When that answer is an error and a hand is
+  live, the box closes with the same notice.
+- The overlay fits at 80x24 and wider. It uses the style of the sit
+  picker and draws over the middle of the table. The title is uppercase,
+  as in the other boxes ("SIT DOWN WITH", "MY PROFILE"). The 80x24 render
+  of the "settings box, typed values" fixture:
+
+  ```
+  ╭─ TABLE SETTINGS ───────────────────────────╮
+  │                                            │
+  │   Buy-in              2,000  chips = ₹400  │
+  │   Small blind            10                │
+  │ ▸ Big blind             20▏                │
+  │                                            │
+  │ ↑/↓ choose · 0-9 type · Enter save         │
+  │ ⌫ delete · Esc cancel                      │
+  ╰────────────────────────────────────────────╯
+  ```
+
+- Keys in the box: `↑`/`↓`, `Tab` and `Shift+Tab` choose a line and wrap
+  at the ends. The first digit replaces the number, and the next digits go
+  after it, to 9 digits. `⌫` and Ctrl+H delete one digit (in the box,
+  Ctrl+H is not the panic key; F20 still is). Ctrl+U clears the line. A
+  paste types each digit. Other keys do nothing, so a table key cannot act
+  behind the box.
+- The overlay starts with the live values (`Snapshot.Settings`). The money
+  value of the buy-in changes as the host types.
+- Enter with the same values closes the box with the notice `› No change
+  to the table settings.` and sends no call. Else Enter first runs
+  `CheckTableSettings` at the money rate of the open period
+  (`Settle.ChipsPerUnit`; the rate rule only for a new buy-in, as in the
+  room). A failure stays in the box. Else Enter sends
+  `Session.SetTableSettings`, and the box shows "Saving…" until the answer
+  comes. A server error shows in the overlay, and the overlay stays
+  open. When the call succeeds, the overlay closes. Esc closes it with no
+  change.
+- The admin help screen lists the key. The help at 80x24 has no spare
+  line, so the key goes into the `D` row: `D / U       stats · fun ·
+  settle up · host (Tab, Enter) / table settings`. The footer of an admin
+  shows the hint `U settings` between hands only. It is the first hint to
+  go from a narrow line.
+- Preview fixtures (preview_batch17.go): "settings box, defaults",
+  "settings box, typed values", "settings box, error", "settings box,
+  saving" and "settings box, between hands".
+
+### The rules
+
+1. Only an admin can change the settings (`ErrNotAdmin`).
+2. The room refuses a change while a hand is live, also during a paused
+   run-out (`ErrHandLive`, "wait until the hand ends"). Between hands
+   (the result on the table, the next-hand pause) and before the first
+   hand, a change is legal. The next hand starts with the new blinds.
+3. The values must pass `CheckTableSettings` at the money rate of the
+   open period. The `ErrBuyInUnit` rule applies only when the buy-in
+   changes (`unitRate`). So when the open period keeps an other rate from
+   the state file, the admin can still change only the blinds. The rules,
+   in the order of the checks:
+   - The small blind is 1 or more (`ErrSmallBlind`).
+   - The big blind is the same as the small blind or more
+     (`ErrBigBlind`).
+   - The big blind is 1,000,000 or less (`ErrBlindsHigh`).
+   - The buy-in is 10,000,000 chips or less (`ErrBuyInHigh`).
+   - The buy-in is 10 big blinds or more (`ErrBuyInLow`). The error adds
+     the smallest legal buy-in: `: use 200 chips or more`.
+   - The buy-in is a multiple of `ChipsPerUnit`, so the money of one
+     buy-in is a whole number of units (`ErrBuyInUnit`). The error adds
+     the step: `: use a multiple of 5 chips`.
+4. The same values again return nil, before the check of the values.
+   The room writes nothing and logs nothing.
+5. A change stands up every seated player, also the admin, players who
+   sit out and players who are busted. No hand is live, so no chips are
+   in a pot: each stack goes back to the bank of its player, as with a
+   normal stand-up between hands (`standUp`). No chips are made or lost,
+   and `BoughtChips`, the standings and settle-up do not change. Then
+   every player sits again at the new stakes: the next `SitBuyIn`, a sit
+   with a bank of 0, the next `Rebuy` and the next top-up use the new
+   buy-in. The next hand posts the new blinds. The header and the sit
+   picker show the new values at once. See "Held seats" below.
+6. The room writes one log line for everyone. When the change stood up at
+   least one player, the line is, for example, `dhruv changed the stakes
+   to 10/20, buy-in 2,000 chips (₹400). Everyone sits again.`. The room
+   does not log the "stands up" line of each player. When nobody sits,
+   the line names only what changed, for example `dhruv set the buy-in
+   to 2,000 chips (₹400) and the blinds to 10/20`. Chips use groups of
+   3. The ₹ amount uses Indian groups (₹1,23,456).
+7. The room saves the state file (the banks of the players who stood
+   up) and sends a snapshot to every session. The state file does not
+   keep the settings (see "The settings and a restart").
+8. Settle-up and the stats count `BoughtChips`, the chips that each
+   player bought. They do not count a number of buy-ins. So a change in
+   the middle of a period keeps the balances correct. Example: Bob buys
+   in for 1,000 chips (₹200), the host changes the buy-in to 2,000, and
+   Carol buys in for 2,000 chips (₹400). The period then has ₹600 of
+   purchases.
+
+### Held seats
+
+After a change, the room holds the old seat of each player that it stood
+up ("held seat"). The holds are in memory only (`Room.held`, by account
+key).
+
+- The room holds a seat only for a player with a session at the change.
+  A seated player without a session gets no hold, because nobody can
+  answer. That seat is free at once.
+- Nobody else can sit in a held seat. `freeSeat` skips it, so `Sit(-1)`
+  and `SitWith(-1, …)` of another player take the next free seat. When
+  all free seats are held, the result is `ErrTableFull`. A seat number
+  that the room holds for another player gives `engine.ErrSeatTaken`.
+- The holder sits again with `SitWith(-1, …)`, and -1 takes the held
+  seat. The holder can also pick another free seat by number.
+- The hold ends when:
+  - the holder sits, in any seat;
+  - the holder calls `Session.ReleaseSeat` (Esc in the box: the holder
+    watches);
+  - the holder calls `Stand` (it then returns nil);
+  - the session closes (`handleClose`);
+  - an admin marks the period settled (`MarkSettled`);
+  - `LinkPIN` switches the account (both accounts lose a hold).
+- A next change keeps a hold of a player who did not sit again, with the
+  new stakes and the name of the new admin in the notice. Players who sat
+  again get a new hold.
+- The owner's snapshot shows the hold: `Me.Resit` is a `*ResitNotice`
+  with `By` (the name of the admin), `Settings` (the new stakes) and
+  `Seat` (the held seat). It is nil when the room holds no seat for the
+  player. No other snapshot and no log line shows a hold. For the other
+  players, a held seat shows as an empty seat.
+- The next hand waits until 2 players sit again. The normal rules apply:
+  with `-autostart` the next-hand timer starts when 2 players can play;
+  without it, the room goes back to the Waiting state, and a seated
+  player pushes `G`. The change clears a next-hand timer that runs
+  (`scheduleNextHand` sees fewer than 2 players), and the tick checks
+  `CanStartHand` again before a deal. A held seat is not an engine seat,
+  so it never counts as seated.
+
+### The STAKES CHANGED box
+
+- When `Me.Resit` is not nil, the sit picker of sitpick.go opens by
+  itself. It is the same picker with the same options, details and keys,
+  with the title `STAKES CHANGED` and two heading lines. The 80x24 render
+  of the "stakes changed box" fixture:
+
+  ```
+  ╭─ STAKES CHANGED ────────────────────────────╮
+  │ dhruv changed the stakes:                   │
+  │ blinds 10/20 · buy-in 2,000 chips (₹400)    │
+  │                                             │
+  │ ▸ 1  Buy-in  2,000 · 1,450 stays in bank    │
+  │   2  Whole bank  3,450                      │
+  │                                             │
+  │ 1/2 pick · ↑/↓ move · Enter sit · Esc watch │
+  ╰─────────────────────────────────────────────╯
+  ```
+
+- 1, 2 and Enter call `SitWith(-1, …)`, so the room puts the player in
+  the held seat. Esc closes the box and calls `ReleaseSeat`. With an
+  empty bank, the box has only option 1, because "Whole bank 0" would buy
+  a full buy-in too, and the box does not close for the empty bank.
+- A narrow box puts the blinds and the buy-in on two lines. Each heading
+  line is cut to the width of the box.
+- The main footer line is `Stakes changed: sit again with 1 Buy-in 2,000
+  2 Whole bank 3,450`. The hints are the hints of the picker, with `Esc
+  watch`.
+- The box does not take the keys from an open text input or another box
+  (chat, the amount editor, the settings box, the profile box, the
+  dashboard, a question). `Update` checks after each message
+  (`syncResit`), so the box opens as soon as that mode ends. The box
+  closes the help. The panic screen keeps the box closed until it ends.
+- The TUI keeps the notice that the player answered (`resitSeen`): after
+  a sit or Esc, the same notice does not open the box again. A snapshot
+  without a hold clears it, so the next change opens the box again. A
+  failed sit opens the box again, because the seat is still held. `S`
+  opens the box again while the room holds the seat, also with an empty
+  bank.
+- The box closes when the hold ends from elsewhere (for example, a
+  settle) and when the player sits.
+- The admin who changed the stakes from a seat: the settings box closes
+  on success as before, and then the STAKES CHANGED box opens.
+- The footer of the settings box says `Table settings · the next hand
+  uses them · seated players sit again`.
+- Preview fixtures (preview_batch17.go, `resitFixtures`): "stakes changed
+  box", "stakes changed box, long admin name", "stakes changed box, empty
+  bank" and "stakes changed box, admin".
+
+### Contract (additions to the api.go files)
+
+- server/api.go:
+  - `type TableSettings struct { SmallBlind, BigBlind, BuyIn int64 }`.
+    `BuyIn` is the chips for each buy-in, rebuy and top-up, the same value
+    as `Config.StartingStack`.
+  - `const MaxBuyIn = 10_000_000` and `const MinBuyInBigBlinds = 10`.
+  - `ErrSmallBlind`, `ErrBigBlind`, `ErrBlindsHigh`, `ErrBuyInHigh`,
+    `ErrBuyInLow` and `ErrBuyInUnit`. Compare them with `errors.Is`,
+    because two of them come wrapped.
+  - `func CheckTableSettings(ts TableSettings, chipsPerUnit int64) error`.
+    A `chipsPerUnit` of 0 or less means 1.
+  - `func (s *Session) SetTableSettings(ts TableSettings) error`.
+  - `type ResitNotice struct { By string; Settings TableSettings; Seat
+    int }` and the field `Me.Resit *ResitNotice`.
+  - `func (s *Session) ReleaseSeat() error`. It returns nil also when the
+    room holds no seat for the caller.
+  - The doc comments of `SitWith`, `Stand` and `SetTableSettings` name
+    the held seat rules.
+  - `Snapshot.Settings TableSettings`: the live settings. They are the
+    same values as `Snapshot.Config.SmallBlind`, `.BigBlind` and
+    `.StartingStack`.
+- engine/api.go: `func (t *Table) SetBlinds(sb, bb int64) error`. It
+  returns `ErrHandRunning` during a hand or a paused run-out. It returns
+  an error that wraps `ErrBadConfig` when sb is 0 or less or bb is less
+  than sb. The next hand posts the new blinds, and `View` shows them at
+  once. A hand that ended keeps its own big blind in `Result.BigBlind`.
+- The TUI `session` interface (tui/model.go), `fakeSession` and
+  `nopSession` get `SetTableSettings` and `ReleaseSeat`.
+
+### Server
+
+- The bodies are in internal/server/settings.go. The held seats are in
+  internal/server/resit.go. `SetBlinds` is in internal/engine/blinds.go.
+- `setTableSettings` changes the engine blinds and `r.cfg`, so
+  `Snapshot.Config` is live. `Room.Config` stays the config of the
+  start: the flag values.
+- Every place that shows or uses the buy-in or the blinds reads the live
+  value: `cfg.StartingStack` for the buy-in, rebuy and top-up, and the
+  engine view for the blinds.
+- The comment "Buy-in money = StartingStack / ChipsPerUnit" in api.go
+  now says to use the live `StartingStack`.
+
+### The settings and a restart
+
+- The settings are in memory only. A change with `U` lasts until the
+  server stops. The state file does not keep the settings, and the next
+  start uses the flags `-sb`, `-bb` and `-stack`, or their defaults
+  (blinds 5/10, a buy-in of 1,000 chips = ₹200 at 5 chips for ₹1). The
+  user chose this rule: each start of the server has known stakes.
+- A test build of this batch saved the field `table_settings` in the
+  state file. `json.Unmarshal` ignores a field that `state` does not have,
+  so the room, the offline commands and `reset` read such a file with no
+  error. The room uses the flags, and the next save drops the field.
+- The banner shows the flag values, as before this batch.
+
+### Batch 17 build notes
+
+- The flag check uses the same rules (`CheckTableSettings`) as the game.
+  This replaces the OPS-4 rule "stack >= bb" (batch 7 hardening). Now
+  `-stack` must be 10 x `-bb` or more, 10,000,000 or less, and a multiple
+  of `-chips-per-unit`. `-bb` must be 1,000,000 or less. Each message
+  starts with the name of the flag, for example `-stack: the buy-in must
+  give a whole amount of money: use a multiple of 3 chips (got -sb 5 -bb
+  10 -stack 1000 -chips-per-unit 3)`. The accepted case `-sb 1 -bb 1
+  -stack 1` in hardening_test.go is now `-stack 10`.
+- The check runs once, at the parse, before the server touches a file
+  or a port (`checkTable`, then `checkSettings`). The values of `-sb`,
+  `-bb`, `-stack` and `-chips-per-unit`, with the default of each flag
+  that the host did not pass, must pass `CheckTableSettings`. So `-bb
+  200` alone stops the server with exit code 64 and `-stack: the buy-in
+  must be 10 big blinds or more: use 2,000 chips or more (got -sb 5 -bb
+  200 -stack 1000 -chips-per-unit 5)`, and `-chips-per-unit 3` alone
+  stops it with the "use a multiple of 3 chips" message. The next line
+  is `Type "stack-overflow -h" to see the flags.`.
+- After a settle, the new period takes the money rate of the flags. A
+  live buy-in from `U` that is not a multiple of that rate stays in use
+  until the host changes it or the server stops. This occurs only when
+  the open period kept an other rate from the state file. The admin can
+  still change only the blinds (rule 3).
+- The flag check uses the rate of `-chips-per-unit`. An open period with
+  chips can keep an other rate from the state file (`pickRate`). Then the
+  buy-in can be a multiple of the flag rate and not of the room rate. The
+  server starts, and the start screen shows a note from `buyInRateNote`,
+  for example `Note: the buy-in of 1000 chips is not a multiple of 3
+  chips, so a buy-in costs ₹333.33.` The flag check stays at the flag
+  rate, because that rate applies to the next period.
+- Tests for the held seats: internal/server/resit_test.go has a test for
+  each rule of "Held seats", with a check that the banks plus the stacks
+  of all accounts do not change. internal/tui/resit_test.go tests the
+  box. A break of the code for each test made that test fail.
+- Tests: internal/server/batch17_test.go has a test for each rule above,
+  for the settle-up across a change from 1,000 to 2,000, for a restart
+  after a change (`TestTableSettingsNotSaved`: the restart uses the
+  flags, and the state file has no settings), for an old state file, and
+  for a state file with the field `table_settings`
+  (`TestStateFileWithTableSettingsLoads`). internal/engine/blinds_test.go
+  tests `SetBlinds`. cmd/stack-overflow/settings_test.go tests that a
+  restart after a change uses the defaults (`TestRestartUsesTheFlags`),
+  the flag rules with the messages and the hint, and that a bad mix
+  stops the server before it makes a file
+  (`TestFlagSettingsStopBeforeFiles`). `TestTableSettingsKeptRate` tests
+  a change of only the blinds at a kept money rate.

@@ -107,11 +107,22 @@ type Room struct {
 	// each for one street (batch 16, see Session.SetPreMove). They are in
 	// memory only.
 	preMoves map[string]preMove
+	// preMoveAt is the time at which the stored pre-move of preMoveFor
+	// plays (Config.PreMoveDelay). preMoveSeq is the turnSeq of the turn
+	// of preMoveFor that started the delay. preMoveAt is zero when no
+	// pre-move waits; then preMoveFor is "".
+	preMoveAt  time.Time
+	preMoveFor string
+	preMoveSeq uint64
 	// waitingShots are the screenshot links that wait for the end of the
 	// live hand, in the order of the presses (batch 15, see
 	// Session.ShareShot). They are in memory only: a server stop drops
 	// them.
 	waitingShots []waitingShot
+	// held holds the seats of players after a change of the stakes, by
+	// key (batch 17, see Me.Resit). Nobody else can sit in a held seat.
+	// It is in memory only.
+	held map[string]heldSeat
 }
 
 // Session is one connected client.
@@ -155,7 +166,7 @@ const defaultPINCost = 10
 func newRoom(cfg Config) (*Room, error) { return newRoomWith(cfg, options{}) }
 
 func newRoomWith(cfg Config, opt options) (r *Room, err error) {
-	if cfg.StartingStack <= 0 || cfg.TurnTimeout < 0 || cfg.NextHandDelay < 0 || cfg.RunoutDelay < 0 {
+	if cfg.StartingStack <= 0 || cfg.TurnTimeout < 0 || cfg.NextHandDelay < 0 || cfg.RunoutDelay < 0 || cfg.PreMoveDelay < 0 {
 		return nil, fmt.Errorf("%w: starting stack must be more than zero and durations must not be negative", engine.ErrBadConfig)
 	}
 	if cfg.Extensions < 0 || (cfg.Extensions > 0 && cfg.ExtensionTime <= 0) {
@@ -251,6 +262,7 @@ func newRoomWith(cfg Config, opt options) (r *Room, err error) {
 		panicAt:      make(map[string]time.Time),
 		showAtEnd:    make(map[string][2]bool),
 		preMoves:     make(map[string]preMove),
+		held:         make(map[string]heldSeat),
 		log:          ring[string]{max: maxLogLines},
 		chat:         ring[ChatLine]{max: maxChatLines},
 	}

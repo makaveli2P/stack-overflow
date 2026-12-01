@@ -39,6 +39,7 @@ func (r *Room) broadcast() {
 		NextHandAt:  r.nextHandAt,
 		Now:         now,
 		Config:      r.cfg,
+		Settings:    settingsOf(r.cfg),
 		Stats:       rows,
 		Settle:      r.st.settlement(onTable, r.cfg.ChipsPerUnit, r.cfg.Currency),
 		PanicSeq:    r.panicSeq,
@@ -79,6 +80,7 @@ func (r *Room) broadcast() {
 		snap.Me.RabbitHand = r.rabbitHand(s.key, snap.Table) // only the owner's snapshot has it
 		snap.Me.ShowAtEnd = r.showAtEnd[s.key]               // only the owner's snapshot has it
 		snap.Me.PreMove = r.preMoves[s.key].kind             // only the owner's snapshot has it
+		snap.Me.Resit = r.resitNotice(s.key)                 // only the owner's snapshot has it
 		if a := r.st.Accounts[s.key]; a != nil {
 			snap.Me.Bank = a.Bank
 			snap.Me.NeedsName = !a.Named
@@ -110,8 +112,17 @@ func (r *Room) viewerStats(rows []PlayerStats, ids []string, s *Session, hostRow
 // of s, then "hurry" once for each deadline when hurryBefore or less
 // remains on its clock. A time extension makes a new deadline, so "hurry"
 // can fire again.
+//
+// A turn that starts with a pre-move that waits (Config.PreMoveDelay)
+// gives no cue: the player chose the action already. The turn counts as
+// cued, so a cancel during the delay gives no "turn" cue either; the
+// "hurry" cue still comes after a cancel.
 func (r *Room) alertFor(s *Session, now time.Time) string {
 	if r.turnFor == "" || r.turnFor != s.key {
+		return ""
+	}
+	if r.preMoveWaits(s.key) {
+		s.turnAlert = r.turnSeq
 		return ""
 	}
 	if s.turnAlert != r.turnSeq {

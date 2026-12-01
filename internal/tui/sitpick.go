@@ -11,10 +11,12 @@ import (
 )
 
 // sitPicker is the state of the buy-in picker. S opens it when the bank
-// holds chips.
+// holds chips. It also opens by itself when the room holds a seat for the
+// viewer after a change of the stakes (batch 17, see syncResit).
 type sitPicker struct {
 	cursor int  // the highlighted option
 	busy   bool // a SitWith call is running
+	resit  bool // the picker opened for a held seat (Me.Resit)
 }
 
 // sitOption is one row of the buy-in picker.
@@ -27,13 +29,19 @@ type sitOption struct {
 }
 
 // sitOptions returns the two rows of the picker: a buy-in of
-// StartingStack, and the whole bank.
+// StartingStack, and the whole bank. For a held seat with an empty bank
+// (Me.Resit), the picker has only the buy-in: "Whole bank 0" would buy a
+// full StartingStack too.
 func (m *model) sitOptions() []sitOption {
 	bank, stack := m.snap.Me.Bank, m.snap.Config.StartingStack
-	return []sitOption{
+	opts := []sitOption{
 		{key: "1", label: "Buy-in", amount: stack, detail: m.buyInDetail(bank, stack), choice: server.SitBuyIn},
 		{key: "2", label: "Whole bank", amount: bank, choice: server.SitWholeBank},
 	}
+	if m.snap.Me.Resit != nil && bank <= 0 {
+		opts = opts[:1]
+	}
+	return opts
 }
 
 // buyInDetail tells where the chips of one buy-in come from. A bank that
@@ -89,7 +97,14 @@ func (m *model) syncPicker() {
 		m.mode = modeTable
 		return
 	}
-	if m.snap.Me.Bank <= 0 && !m.pick.busy {
+	if m.pick.resit && m.snap.Me.Resit == nil && !m.pick.busy {
+		// The hold ended from elsewhere (for example, the host marked the
+		// period settled). The picker opened for the hold, so it closes
+		// without the notice: an empty bank was empty before.
+		m.mode = modeTable
+		return
+	}
+	if m.snap.Me.Bank <= 0 && !m.pick.busy && m.snap.Me.Resit == nil {
 		m.mode = modeTable
 		m.flash(bankEmptyNotice, false)
 	}
@@ -99,13 +114,17 @@ func (m *model) syncPicker() {
 const bankEmptyNotice = "Your bank is now empty. Press S to buy in."
 
 // sitKey handles the buy-in picker. 1 and 2 sit at once, ↑/↓ move the
-// highlight, Enter picks it and Esc closes the picker. Other keys do
-// nothing, so that they cannot work as table keys (1-3 show cards, Q
-// quits, D opens the stats) behind the picker.
+// highlight, Enter picks it and Esc closes the picker. For a held seat,
+// Esc also gives the seat up (the viewer watches). Other keys do nothing,
+// so that they cannot work as table keys (1-3 show cards, Q quits, D
+// opens the stats) behind the picker.
 func (m *model) sitKey(key string) tea.Cmd {
 	n := len(m.sitOptions())
 	switch key {
 	case "esc":
+		if m.snap.Me.Resit != nil {
+			return m.releaseSeat()
+		}
 		m.mode = modeTable
 		return nil
 	}
@@ -132,6 +151,7 @@ func (m *model) pickSit(i int) tea.Cmd {
 		return nil
 	}
 	m.pick.cursor, m.pick.busy = i, true
+	m.answerResit() // -1 takes the held seat.
 	s, c := m.sess, opts[i].choice
 	return call(callSit, func() error { return s.SitWith(-1, c) })
 }
@@ -155,16 +175,28 @@ func (m *model) pickerBox(w int) string {
 		}
 		wide = max(wide, ansi.StringWidth(rows[i][0])+3+ansi.StringWidth(rows[i][1]))
 	}
-	hintLine := m.hintText([]hint{{"1/2", "pick"}, {"↑/↓", "move"}, {"Enter", "sit"}, {"Esc", "cancel"}})
+	resit := m.snap.Me.Resit != nil
+	hintLine := m.hintText(m.sitHints(resit))
 	if m.pick.busy {
 		hintLine = st.dim.Render("Sitting down…")
 	}
 	inner := max(wide, ansi.StringWidth(hintLine), 30)
+	var head []string
+	if resit {
+		head = m.resitHeading(max(w-4, 1))
+		for _, l := range head {
+			inner = max(inner, ansi.StringWidth(l))
+		}
+	}
 	bw := min(inner+4, w)
 	// A detail that does not fit next to the amount goes on its own line
 	// under the label.
 	split := wide > bw-4
 	lines := []string{""}
+	title := "SIT DOWN WITH"
+	if resit {
+		lines, title = append(head, ""), resitTitle
+	}
 	for _, r := range rows {
 		switch {
 		case r[1] == "":
@@ -176,7 +208,39 @@ func (m *model) pickerBox(w int) string {
 		}
 	}
 	lines = append(lines, "", hintLine)
-	return m.titledBox("SIT DOWN WITH", lines, bw, colGold)
+	return m.titledBox(title, lines, bw, colGold)
+}
+
+// sitLine is the main footer line while the picker is open: "Sit down
+// with 1 Buy-in 1,000  2 Whole bank 3,450". For a held seat it starts
+// with "Stakes changed: sit again with".
+func (m *model) sitLine() string {
+	label := "Sit down with"
+	if m.snap.Me.Resit != nil {
+		label = "Stakes changed: sit again with"
+	}
+	line := m.st.gold.Render(label)
+	for i, o := range m.sitOptions() {
+		sep := " "
+		if i > 0 {
+			sep = "  "
+		}
+		line += sep + m.btn(o.key, o.label+" "+chips(o.amount))
+	}
+	return line
+}
+
+// sitHints are the key hints in the picker. For a held seat, Esc watches,
+// and an empty bank gives only option 1.
+func (m *model) sitHints(resit bool) []hint {
+	pick, esc := "1/2", "cancel"
+	if len(m.sitOptions()) == 1 {
+		pick = "1"
+	}
+	if resit {
+		esc = "watch"
+	}
+	return []hint{{pick, "pick"}, {"↑/↓", "move"}, {"Enter", "sit"}, {"Esc", esc}}
 }
 
 // ansiReset ends every SGR style.

@@ -98,9 +98,10 @@ func decoyStep(gen int) tea.Cmd {
 }
 
 // textFocus reports whether keys go to a text input: the chat, a form
-// field, the "yes" field of the settle-up, or the raise amount.
+// field, the "yes" field of the settle-up, the raise amount, or a number
+// in the table settings box.
 func (m *model) textFocus() bool {
-	return m.mode == modeChat || m.mode == modeRaise || m.typingMode()
+	return m.mode == modeChat || m.mode == modeRaise || m.mode == modeStakes || m.typingMode()
 }
 
 // isPanicKey reports whether k is a panic key on the current screen.

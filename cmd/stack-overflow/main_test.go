@@ -72,6 +72,36 @@ func TestRunoutDelayFlag(t *testing.T) {
 	}
 }
 
+// -premove-delay sets Config.PreMoveDelay: 1s by default, 0 plays a
+// pre-move at once, and a negative or bad value is an error.
+func TestPreMoveDelayFlag(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		want time.Duration
+	}{
+		{nil, time.Second},
+		{[]string{"-premove-delay", "2s"}, 2 * time.Second},
+		{[]string{"-premove-delay", "500ms"}, 500 * time.Millisecond},
+		{[]string{"-premove-delay", "0"}, 0},
+	} {
+		o, err := parseServerFlags(c.args, env(nil), io.Discard)
+		if err != nil {
+			t.Fatalf("%q: %v", c.args, err)
+		}
+		if got := o.roomConfig("").PreMoveDelay; got != c.want {
+			t.Errorf("%q: PreMoveDelay = %s, want %s", c.args, got, c.want)
+		}
+	}
+	for _, args := range [][]string{{"-premove-delay", "-1s"}, {"-premove-delay", "x"}} {
+		var errOut bytes.Buffer
+		if _, err := parseServerFlags(args, env(nil), &errOut); err == nil {
+			t.Errorf("%q is accepted", args)
+		} else if errOut.Len() == 0 {
+			t.Errorf("%q: no message for the host", args)
+		}
+	}
+}
+
 func TestPasswordFromEnv(t *testing.T) {
 	e := env(map[string]string{passwordEnv: "from-env"})
 	o, _ := parseServerFlags(nil, e, io.Discard)

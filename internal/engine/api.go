@@ -391,3 +391,10 @@ func (t *Table) RunoutPending() bool { return t.runoutPending() }
 // the turn or the river). After the river it ends the hand (showdown, pots
 // awarded, Result set). It returns ErrNotNow when no run-out is pending.
 func (t *Table) DealRunout() error { return t.dealRunout() }
+
+// SetBlinds changes the blinds (batch 17). The next hand posts the new
+// blinds, and View shows them at once. It returns ErrHandRunning while a
+// hand runs (also while a paused run-out waits), and an error that wraps
+// ErrBadConfig when sb is not more than zero or bb is less than sb. A hand
+// that ended keeps its own big blind in Result.BigBlind.
+func (t *Table) SetBlinds(sb, bb int64) error { return t.setBlinds(sb, bb) }
