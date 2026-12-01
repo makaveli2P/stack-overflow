@@ -347,9 +347,16 @@ func (m *model) statusLine(w int) string {
 		return s
 	case t.InHand && t.ToAct >= 0 && t.ToAct < len(t.Seats):
 		who := t.Seats[t.ToAct].Name
+		left := ""
+		if d, ok := m.turnLeft(); ok {
+			left = fmt.Sprintf(" · %ds", seconds(d))
+		}
+		if key, _ := m.preMoveKey(); key != "" {
+			return m.waitingPreMove(who, left, w)
+		}
 		s := st.dim.Render("Waiting for ") + st.gold.Render(who)
-		if left, ok := m.turnLeft(); ok {
-			s += st.dim.Render(fmt.Sprintf(" · %ds", seconds(left)))
+		if left != "" {
+			s += st.dim.Render(left)
 		}
 		if me.Folded {
 			s = st.faint.Render("You folded. ") + s
@@ -509,11 +516,17 @@ func (m *model) presetText(rm raiseMath) string {
 type hint struct{ key, label string }
 
 // rankedHint is a hint for the footer. Hints with a higher drop value
-// leave the line first when it is too narrow; 0 never leaves.
+// leave the line first when it is too narrow; 0 never leaves. A drop
+// value below 0 (tied) ties the hint to the hint before it: the two
+// hints stay on the line or leave it together.
 type rankedHint struct {
 	key, label string
 	drop       int
 }
+
+// tied is the drop value of a hint that leaves the line with the hint
+// before it.
+const tied = -1
 
 // fitHints joins hints after prefix, and leaves out the most droppable
 // hints until the line fits in w cells.
@@ -531,7 +544,11 @@ func (m *model) fitHints(prefix string, rs []rankedHint, w int) string {
 		if ansi.StringWidth(line) <= w || worst < 0 {
 			return fit(line, w)
 		}
-		rs = append(rs[:worst:worst], rs[worst+1:]...)
+		end := worst + 1
+		for end < len(rs) && rs[end].drop < 0 {
+			end++
+		}
+		rs = append(rs[:worst:worst], rs[end:]...)
 	}
 }
 
@@ -585,6 +602,11 @@ func (m *model) hintsLine(w int) string {
 		if m.canShow() {
 			hs = append(hs, rankedHint{"1 2 3", "Show", 1})
 		}
+		if m.canPreMove() {
+			// Before the turn, F and C store a pre-move (batch 16). The
+			// two hints are a pair: they stay or leave together.
+			hs = append([]rankedHint{{"F", "check/fold", 1}, {"C", "call any", tied}}, hs...)
+		}
 		if m.canStart() {
 			hs = append([]rankedHint{{"G", "start", 0}}, hs...)
 		}
@@ -620,8 +642,8 @@ func (m *model) helpView(w, h int) string {
 		dashHelp = "stats · fun · settle up · host (Tab, Enter)"
 	}
 	rows := []hint{
-		{"F", "fold"},
-		{"C / K", "check or call"},
+		{"F", "fold · before your turn: check/fold"},
+		{"C / K", "check or call · before your turn: call any"},
 		{"R / B", "raise or bet: opens the amount editor"},
 		{"A A", "all-in (press twice)"},
 	}

@@ -78,6 +78,7 @@ func (r *Room) broadcast() {
 		snap.Me.RabbitsLeft = r.rabbitsLeft(s.key)
 		snap.Me.RabbitHand = r.rabbitHand(s.key, snap.Table) // only the owner's snapshot has it
 		snap.Me.ShowAtEnd = r.showAtEnd[s.key]               // only the owner's snapshot has it
+		snap.Me.PreMove = r.preMoves[s.key].kind             // only the owner's snapshot has it
 		if a := r.st.Accounts[s.key]; a != nil {
 			snap.Me.Bank = a.Bank
 			snap.Me.NeedsName = !a.Named

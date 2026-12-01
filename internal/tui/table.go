@@ -584,6 +584,8 @@ func (m *model) myBox(si seatInfo, w int) string {
 		side = append(side, st.shown.Render("shown to everyone"))
 	case m.canShowAtEnd() && m.snap.Me.ShowAtEnd != [2]bool{}:
 		side = append(side, st.shown.Render("shows at the end"))
+	case m.preMoveSeatLabel() != "":
+		side = append(side, st.info.Render(m.preMoveSeatLabel()))
 	}
 	if l := m.handLabel(); l != "" && len(side) < 3 {
 		side = append(side, l)

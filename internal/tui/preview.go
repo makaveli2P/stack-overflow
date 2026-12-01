@@ -66,6 +66,7 @@ func (nopSession) SetName(string) error                { return nil }
 func (nopSession) LinkPIN(string, string) error        { return nil }
 func (nopSession) RabbitHunt() error                   { return nil }
 func (nopSession) ShowCards(bool, bool) error          { return nil }
+func (nopSession) SetPreMove(server.PreMove) error     { return nil }
 func (nopSession) SetAlerts(bool) error                { return nil }
 func (nopSession) MarkSettled() error                  { return nil }
 func (nopSession) Extend() error                       { return nil }
@@ -167,7 +168,7 @@ func Fixtures() []Fixture {
 	return append([]Fixture{
 		headsUpPreflop(), sixFlopWaiting(), nineRiverRaise(), nineShowdown(),
 		spectator(), busted(), nineFlopBet(), chatOpen(), emptyRoom(),
-	}, slices.Concat(batch2Fixtures(), batch3Fixtures(), batch4Fixtures(), batch5Fixtures(), batch6Fixtures(), batch7Fixtures(), batch8Fixtures(), batch9Fixtures(), batch10Fixtures(), batch11Fixtures())...)
+	}, slices.Concat(batch2Fixtures(), batch3Fixtures(), batch4Fixtures(), batch5Fixtures(), batch6Fixtures(), batch7Fixtures(), batch8Fixtures(), batch9Fixtures(), batch10Fixtures(), batch11Fixtures(), batch16Fixtures())...)
 }
 
 func headsUpPreflop() Fixture {

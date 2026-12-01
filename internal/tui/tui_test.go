@@ -64,6 +64,9 @@ func (f *fakeSession) RabbitHunt() error { return f.record("RabbitHunt") }
 func (f *fakeSession) ShowCards(left, right bool) error {
 	return f.record(fmt.Sprintf("ShowCards(%v,%v)", left, right))
 }
+func (f *fakeSession) SetPreMove(k server.PreMove) error {
+	return f.record(fmt.Sprintf("SetPreMove(%d)", int(k)))
+}
 func (f *fakeSession) SetAlerts(on bool) error { return f.record(fmt.Sprintf("SetAlerts(%v)", on)) }
 func (f *fakeSession) MarkSettled() error      { return f.record("MarkSettled") }
 func (f *fakeSession) Extend() error           { return f.record("Extend") }
@@ -274,12 +277,20 @@ func TestAllInNeedsTwoPresses(t *testing.T) {
 	h.wantCalls()
 }
 
+// When it is not the viewer's turn, R and A send nothing and say why.
+// C and F store a pre-move (batch 16): see TestPreMoveKeys.
 func TestNotMyTurn(t *testing.T) {
 	h := newHarness(t, fixture(t, "6 seats, flop"))
-	h.press("c", "f", "r", "a")
+	h.press("r", "a")
 	h.wantCalls()
 	if !h.m.notice.err || !strings.Contains(h.m.notice.text, "not your turn") {
 		t.Fatalf("notice = %+v", h.m.notice)
+	}
+	h = newHarness(t, fixture(t, "6 seats, flop"))
+	h.press("c", "f")
+	h.wantCalls("SetPreMove(2)", "SetPreMove(1)")
+	if h.sess.actions != nil {
+		t.Fatalf("actions = %v", h.sess.actions)
 	}
 }
 
@@ -375,10 +386,11 @@ func TestChat(t *testing.T) {
 	h.wantCalls("Chat(gl hf)")
 
 	h = newHarness(t, fixture(t, "6 seats, flop"))
+	// After Esc, F works on the table again: here it stores a pre-move.
 	h.press("t", "x", "esc", "f")
-	h.wantCalls()
+	h.wantCalls("SetPreMove(1)")
 	h.press("t", " ", "enter")
-	h.wantCalls()
+	h.wantCalls("SetPreMove(1)")
 }
 
 func TestSeatKeys(t *testing.T) {

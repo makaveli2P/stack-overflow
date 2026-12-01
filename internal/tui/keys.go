@@ -104,8 +104,14 @@ func (m *model) tableKey(key string) tea.Cmd {
 	case "t", "/":
 		m.mode, m.chatBuf = modeChat, m.chatBuf[:0]
 	case "f":
+		if m.canPreMove() {
+			return m.preMove(server.PreMoveCheckFold)
+		}
 		return m.fold()
 	case "c", "k":
+		if m.canPreMove() {
+			return m.preMove(server.PreMoveCallAny)
+		}
 		return m.checkOrCall()
 	case "r":
 		return m.openRaise()

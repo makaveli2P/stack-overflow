@@ -31,9 +31,9 @@ data in `~/.stack-overflow/`.
 
 | Key | Action |
 |---|---|
-| `C` | Check or call |
+| `C` | Check or call (out of turn: call any) |
 | `R` | Bet or raise (type an amount, then Enter) |
-| `F` | Fold |
+| `F` | Fold (out of turn: check/fold) |
 | `A` `A` | All-in |
 | `T` | Chat |
 | `?` | All keys |

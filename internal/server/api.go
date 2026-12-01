@@ -63,6 +63,11 @@ var (
 	// ErrShotsWaiting: MaxWaitingShots links of the caller already wait
 	// for the end of the hand.
 	ErrShotsWaiting = errors.New("3 screenshots already wait for the end of the hand")
+	// ErrCannotPreMove: SetPreMove while the caller has no decision to make
+	// later in this street: no live hand, a run-out, the caller is not in
+	// the hand (folded, all-in, not dealt in), or it is the caller's turn
+	// now. It also comes for a kind that is not a PreMove constant.
+	ErrCannotPreMove = errors.New("you can set a pre-move only in the hand, before your turn")
 )
 
 // PanicCooldown is the shortest time between two panics by one player.
@@ -162,6 +167,11 @@ type Me struct {
 	// ExtensionsLeft is the number of time extensions that the player can
 	// still use in this server run. It is 0 when Config.Extensions is 0.
 	ExtensionsLeft int
+	// PreMove is the stored pre-move of the player for the current street
+	// (batch 16, see SetPreMove). It is PreMoveNone when there is none.
+	// Only the player's own snapshots carry it; no other snapshot, seat
+	// or log line shows it.
+	PreMove PreMove
 }
 
 // RabbitHand is the hand a player would have had (Me.RabbitHand).
@@ -506,6 +516,35 @@ func (s *Session) RabbitHunt() error { return s.rabbitHunt() }
 // A player who has not folded, or who is not in the hand, gets ErrNotNow
 // during a hand. The choice is lost when the player leaves the seat.
 func (s *Session) ShowCards(left, right bool) error { return s.showCards(left, right) }
+
+// PreMove is an action that a player chooses before the turn comes
+// (batch 16). The room plays it at the start of the player's turn.
+type PreMove int
+
+const (
+	// PreMoveNone is no pre-move. SetPreMove(PreMoveNone) cancels one.
+	PreMoveNone PreMove = iota
+	// PreMoveCheckFold checks when a check is legal at the turn, else folds
+	// (the same action as engine Table.DefaultAction).
+	PreMoveCheckFold
+	// PreMoveCallAny checks when a check is legal at the turn, else calls
+	// any amount. A call for more than the stack puts the player all-in.
+	PreMoveCallAny
+)
+
+// SetPreMove stores the caller's pre-move for the current street, changes
+// it, or cancels it (PreMoveNone). The same kind again keeps it; only
+// PreMoveNone cancels. Only a player in the live hand (dealt in, not
+// folded, not all-in), while no run-out waits and before the caller's
+// turn, may store one; else ErrCannotPreMove. A cancel always returns nil.
+//
+// At the start of the caller's turn, the room plays the pre-move at once
+// and deletes it: no turn clock starts and no "turn" alert comes. The log
+// shows the normal action line. A disconnected player gets the timeout
+// action instead. The room deletes the pre-move when a new street comes,
+// when the hand ends, and when the player folds, goes all-in, stands up or
+// switches account (LinkPIN). See Me.PreMove.
+func (s *Session) SetPreMove(k PreMove) error { return s.setPreMove(k) }
 
 // SetAlerts turns the bell and notifications on or off; saved per account.
 func (s *Session) SetAlerts(on bool) error { return s.setAlerts(on) }

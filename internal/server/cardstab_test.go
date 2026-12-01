@@ -1,7 +1,9 @@
 package server
 
 import (
+	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"os"
 	"slices"
@@ -25,6 +27,9 @@ import (
 //   - The cards that a seat shows are the cards of that seat's player.
 //   - A viewer sees the hole cards of another player only in a run-out, or
 //     after a showdown or a show.
+//   - A pre-move (batch 16) never lives past the street or the hand on
+//     which the player stored it, and only a player in the hand who must
+//     still act has one.
 func TestCardStability(t *testing.T) {
 	seeds := 40
 	ops := 1500
@@ -45,6 +50,9 @@ func TestCardStability(t *testing.T) {
 		})
 	}
 	t.Logf("totals: %v", total)
+	if total["pre-move"] == 0 || total["pre-move shown"] == 0 {
+		t.Errorf("no pre-move was stored (%d) or shown (%d): the test checks nothing", total["pre-move"], total["pre-move shown"])
+	}
 }
 
 // prodConfig is the default config of the real server (batch 7 flags).
@@ -87,6 +95,19 @@ type stab struct {
 	own       map[string]map[int][]cards.Card // viewer key -> hand -> own cards
 	snaps     int
 	seen      map[string]int // snapshot facts, by kind
+
+	// prng picks the pre-move ops (batch 16). It is not rng, so the
+	// random sequence of the other ops stays as it was.
+	prng *rand.Rand
+	// preSet is the hand and the street of the last pre-move that each
+	// key stored, by key.
+	preSet map[string]preRec
+}
+
+// preRec is the hand and the street on which a player stored a pre-move.
+type preRec struct {
+	hand   int
+	street engine.Street
 }
 
 func runStability(t *testing.T, seed uint64, ops int) map[string]int {
@@ -105,6 +126,8 @@ func runStability(t *testing.T, seed uint64, ops int) map[string]int {
 		lastBoard: map[*Session][]cards.Card{},
 		own:       map[string]map[int][]cards.Card{},
 		seen:      map[string]int{},
+		prng:      rand.New(rand.NewPCG(seed, 16)),
+		preSet:    map[string]preRec{},
 	}
 	pushHook = c.check
 	oldPanicLog := panicLog
@@ -287,6 +310,38 @@ func (c *stab) check(s *Session, snap Snapshot) {
 		c.fail("%s: Me.Seat %d, MySeat %d", who, snap.Me.Seat, v.MySeat)
 	}
 	c.checkShowAtEnd(r, who, snap)
+	c.checkPreMove(r, s, who, snap)
+}
+
+// checkPreMove checks the batch 16 rules in one snapshot. Me.PreMove shows
+// only a pre-move of the current street and hand, for a player in the hand
+// who must still act. Each pre-move in the room obeys the same rule.
+func (c *stab) checkPreMove(r *Room, s *Session, who string, snap Snapshot) {
+	v := snap.Table
+	if snap.Me.PreMove != PreMoveNone {
+		c.seen["pre-move shown"]++
+		rec, ok := c.preSet[s.key]
+		switch {
+		case !ok:
+			c.fail("%s: Me.PreMove %d that the player did not store", who, snap.Me.PreMove)
+		case rec.hand != v.HandNumber || rec.street != v.Street:
+			c.fail("%s: Me.PreMove %d from hand %d %v lives in hand %d %v", who, snap.Me.PreMove, rec.hand, rec.street, v.HandNumber, v.Street)
+		}
+		switch {
+		case !v.InHand || v.Runout || v.MySeat < 0:
+			c.fail("%s: Me.PreMove %d outside the hand (InHand %v, Runout %v, seat %d)", who, snap.Me.PreMove, v.InHand, v.Runout, v.MySeat)
+		case !v.Seats[v.MySeat].InHand || v.Seats[v.MySeat].Folded || v.Seats[v.MySeat].AllIn:
+			c.fail("%s: Me.PreMove %d for a player with no decision: %+v", who, snap.Me.PreMove, v.Seats[v.MySeat])
+		case v.ToAct == v.MySeat:
+			c.fail("%s: Me.PreMove %d stays on the own turn", who, snap.Me.PreMove)
+		}
+	}
+	for key, pm := range r.preMoves {
+		kv := r.table.View(key)
+		if pm.hand != kv.HandNumber || pm.street != kv.Street || !r.canPreMove(key, kv) {
+			c.fail("%s: the room keeps the pre-move %+v of %s in hand %d %v", who, pm, key, kv.HandNumber, kv.Street)
+		}
+	}
 }
 
 // checkShowAtEnd checks the batch 9 rules in one snapshot: Me.ShowAtEnd is
@@ -388,6 +443,9 @@ func (c *stab) step() string {
 		live, canStart, runout, waiting = r.table.InHand(), r.table.CanStartHand(), r.table.RunoutPending(), r.waiting
 	})
 	c.setOp("op")
+	if live && c.prng.IntN(100) < 15 {
+		return c.preMove()
+	}
 	if waiting && canStart && c.rng.IntN(100) < 40 {
 		// G: a start by any player. A spectator gets ErrStartNotSeated.
 		if s := c.pick(); s != nil {
@@ -551,6 +609,73 @@ func (c *stab) storeShow() string {
 	}
 	c.done("show at end", w.ShowCards(c.rng.IntN(2) == 0, c.rng.IntN(3) > 0))
 	return "show at end"
+}
+
+// preMove lets a random player store, change or cancel a pre-move (batch
+// 16). Most picks are players who may store one now. The other picks are
+// any session, so the room also refuses some calls.
+func (c *stab) preMove() string {
+	var can, all []*Session
+	c.h.inRun(func(r *Room) {
+		for _, key := range slices.Sorted(maps.Keys(r.sessions)) {
+			all = append(all, r.sessions[key])
+			if r.canPreMove(key, r.table.View(key)) {
+				can = append(can, r.sessions[key])
+			}
+		}
+	})
+	pool := all
+	if len(can) > 0 && c.prng.IntN(10) < 8 {
+		pool = can
+	}
+	if len(pool) == 0 {
+		return "pre-move (nobody)"
+	}
+	s := pool[c.prng.IntN(len(pool))]
+	k := PreMove(c.prng.IntN(3))
+	var key string
+	var rec preRec
+	var valid bool
+	c.h.inRun(func(r *Room) {
+		key = s.key
+		v := r.table.View(key)
+		rec, valid = preRec{v.HandNumber, v.Street}, r.canPreMove(key, v)
+	})
+	// Record the choice first: the room checks the snapshots of the call
+	// before the call returns.
+	c.mu.Lock()
+	prev, had := c.preSet[key]
+	if k != PreMoveNone {
+		c.preSet[key] = rec
+	}
+	c.mu.Unlock()
+	err := s.SetPreMove(k)
+	if err != nil {
+		c.mu.Lock()
+		if had {
+			c.preSet[key] = prev
+		} else {
+			delete(c.preSet, key)
+		}
+		c.mu.Unlock()
+	}
+	switch {
+	case k == PreMoveNone:
+		if err != nil {
+			c.t.Errorf("pre-move cancel failed: %v", err)
+		}
+		c.done("pre-move cancel", err)
+		return "pre-move cancel"
+	case valid && err != nil:
+		c.t.Errorf("pre-move %d of a player in the hand failed: %v", k, err)
+	case !valid && !errors.Is(err, ErrCannotPreMove):
+		c.t.Errorf("pre-move %d of a player who cannot store one: %v, want ErrCannotPreMove", k, err)
+	case err != nil:
+		c.done("pre-move refused", nil)
+		return "pre-move refused"
+	}
+	c.done("pre-move", err)
+	return "pre-move"
 }
 
 // act plays a random legal action for the player to act, when that

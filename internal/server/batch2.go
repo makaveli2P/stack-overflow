@@ -70,6 +70,7 @@ func (s *Session) markSettled() error {
 		}
 		clear(r.away)
 		clear(r.showAtEnd)
+		clear(r.preMoves)
 		r.drainEvents()
 		past := r.st.closePeriod(r.now(), r.cfg.ChipsPerUnit, r.cfg.Currency)
 		r.logf("%s marks period %d settled", s.name, past.Period)

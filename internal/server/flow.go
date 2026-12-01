@@ -21,6 +21,7 @@ func (r *Room) settle() {
 // changed and step must run again.
 func (r *Room) step() bool {
 	r.drainEvents()
+	r.prunePreMoves()
 	if r.handLive && !r.table.InHand() {
 		r.endHand()
 	}
@@ -48,7 +49,12 @@ func (r *Room) step() bool {
 	r.runoutAt = time.Time{}
 	id, ok := r.table.ToAct()
 	if ok && r.away[id] {
+		// The away rule wins over a pre-move (batch 16).
+		r.dropPreMove(id)
 		return r.actDefault(id)
+	}
+	if ok && r.firePreMove(id) {
+		return true
 	}
 	r.setClock(id, ok)
 	r.setTurn(id, ok)
@@ -90,6 +96,7 @@ func (r *Room) drainEvents() {
 func (r *Room) endHand() {
 	r.handLive = false
 	clear(r.leftInHand)
+	clear(r.preMoves)
 	// The result is in the log now (step drained the events first), so
 	// the shared links come with it.
 	r.postWaitingShots()
@@ -124,6 +131,7 @@ func (r *Room) startHand() {
 	r.startedBy = "" // The first hand after a Start is dealt.
 	r.newTurn()
 	clear(r.showAtEnd)
+	clear(r.preMoves)
 	r.showHold = false
 	clear(r.leftInHand)
 	r.dealtHoles()

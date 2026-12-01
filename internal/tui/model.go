@@ -30,6 +30,7 @@ type session interface {
 	LinkPIN(login, pin string) error
 	RabbitHunt() error
 	ShowCards(left, right bool) error
+	SetPreMove(k server.PreMove) error
 	SetAlerts(on bool) error
 	MarkSettled() error
 	Extend() error
@@ -114,6 +115,7 @@ const (
 	callSit                     // SitWith from the buy-in picker
 	callPanic                   // Panic (Ctrl+H)
 	callStart                   // Start (G): errors go to the status line
+	callPreMove                 // SetPreMove (F or C before the turn)
 )
 
 type notice struct {
@@ -185,6 +187,8 @@ type model struct {
 	// those players, not to a new occupant of the seat.
 	dealtHand int
 	dealtIDs  map[int]string
+
+	pm preMoveSend // the pre-moves that the TUI sent (batch 16)
 }
 
 func newModel(sess *server.Session, r *lipgloss.Renderer, width, height int, opts Options) tea.Model {
@@ -300,6 +304,11 @@ func (m *model) callDone(msg callDoneMsg) {
 		}
 	case callAct:
 		m.acting = false
+	case callPreMove:
+		m.pm.answer(msg.err)
+		if m.preMoveDone(msg.err) {
+			return
+		}
 	case callStart:
 		// The status line tells the viewer how to start; the reason for
 		// a failed start shows there too, in place of that text.
@@ -360,6 +369,7 @@ func (m *model) applySnapshot(s server.Snapshot) tea.Cmd {
 	newHand := m.haveSnap && s.Table.HandNumber != m.snap.Table.HandNumber
 	prevChat := m.snap.Chat
 	m.snap, m.haveSnap, m.recvAt = s, true, m.clock()
+	m.pm.snapshot()
 	shared, haveShared := m.followChat(prevChat, first)
 	var dealCmd tea.Cmd
 	if newHand {

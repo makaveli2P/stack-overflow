@@ -116,6 +116,7 @@ func (r *Room) standUp(key, name string) error {
 		return err
 	}
 	r.dropShow(key)
+	r.dropPreMove(key)
 	if committed > 0 && r.table.InHand() {
 		r.leftInHand[key] += committed
 	}
@@ -161,6 +162,7 @@ func (r *Room) handleClose(s *Session) {
 	if r.seated(s.key) {
 		if r.table.InHand() {
 			r.away[s.key] = true
+			r.dropPreMove(s.key) // The away rule acts for the player now.
 		} else {
 			_ = r.standUp(s.key, s.name)
 		}

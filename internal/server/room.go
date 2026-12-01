@@ -103,6 +103,10 @@ type Room struct {
 	// hold on the next-hand timer.
 	showAtEnd map[string][2]bool
 	showHold  bool
+	// preMoves holds the pre-moves of players in the live hand, by key,
+	// each for one street (batch 16, see Session.SetPreMove). They are in
+	// memory only.
+	preMoves map[string]preMove
 	// waitingShots are the screenshot links that wait for the end of the
 	// live hand, in the order of the presses (batch 15, see
 	// Session.ShareShot). They are in memory only: a server stop drops
@@ -246,6 +250,7 @@ func newRoomWith(cfg Config, opt options) (r *Room, err error) {
 		rabbitUsed:   make(map[string]int),
 		panicAt:      make(map[string]time.Time),
 		showAtEnd:    make(map[string][2]bool),
+		preMoves:     make(map[string]preMove),
 		log:          ring[string]{max: maxLogLines},
 		chat:         ring[ChatLine]{max: maxChatLines},
 	}

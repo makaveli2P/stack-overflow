@@ -426,6 +426,18 @@ becomes all-in, and the editor shows "ALL-IN" before you push Enter.
 
 Push the same key again to cancel. Push another key to change the choice.
 
+### Before your turn
+
+These keys work when you are in the hand and it is not your turn. See
+[Pre-move](#pre-move).
+
+| Key | Action |
+|---|---|
+| `F` | Check/Fold: on your turn, check if you can, else fold. |
+| `C` or `K` | Call any: on your turn, check if you can, else call. |
+
+Push the same key again to cancel. Push the other key to change the choice.
+
 ### At any time
 
 | Key | Action |
@@ -695,6 +707,33 @@ The server keeps the count for each player, not for each connection. A new
 connection does not give new extensions. A server restart gives all players
 the full count again. The host sets the count with `-extensions` and the
 time with `-extension-time`.
+
+## Pre-move
+
+When you are in the hand and it is not your turn, you can choose your
+action before your turn comes. On your turn, the server plays it at once.
+
+- **Check/Fold** (`F`): the server checks for you if it can, and folds if
+  it cannot.
+- **Call any** (`C` or `K`): the server checks for you if it can, and
+  calls if it cannot. The call can be any amount. If the call is more
+  than your stack, you go all-in.
+- Push the same key again to cancel. Push the other key to change the
+  choice. On your turn, `F` and `C` fold and check or call as usual.
+- The status line shows your choice, for example
+  "Pre-move: Call any (40 now) · C again cancels". "40 now" is the amount
+  to call now. When the call takes your whole stack, the line says
+  "(50 now, all-in)". The amount can change before your turn. Your seat says
+  "call any" or "check/fold".
+- Only you see your pre-move. When it plays, the log shows a normal line,
+  for example "Bob calls 40". No turn clock runs and no turn alert comes.
+- A pre-move is for one street. A new card on the board cancels it. The
+  game also cancels it when the hand ends, when you fold or go all-in,
+  when you leave the seat, and when your connection stops.
+- If your connection stops before your turn, the server checks or folds
+  for you as usual (see [Turn clock and disconnects](#turn-clock-and-disconnects)).
+  It does not call for you.
+- You cannot choose a pre-move during an all-in run-out.
 
 ## Your hand
 

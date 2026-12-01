@@ -1339,3 +1339,117 @@ rule of batch 14 and the V key.
 - A waiting link of a player who changes the name during the hand keeps
   the old name. The TUI finds the own line by name, so that player gets
   the notice of the other viewers for the own line.
+
+## Batch 16: pre-move (check/fold and call any)
+
+A player in the hand can choose the action before the turn comes. The
+room plays that action at the start of the player's turn. So a player
+who knows the action does not wait for the turn.
+
+### The keys
+
+- The keys store a pre-move only when all of these are true: a hand is
+  live, no run-out waits, the player is in the hand (dealt in, not
+  folded, not all-in), and it is not the player's turn.
+- `F` stores the pre-move Check/Fold. At the turn, the room checks when
+  a check is legal, else it folds. This is the same action as
+  `DefaultAction`.
+- `C` (or `K`) stores the pre-move Call any. At the turn, the room checks
+  when a check is legal, else it calls. The engine limits the call to
+  the stack, so a short player goes all-in.
+- Same key again cancels. The other key changes the choice.
+- On the player's turn, `F` and `C` fold and check or call as before.
+- The footer status line while the player waits:
+  `Waiting for Priya · 9s · Pre-move: Call any (40 now) · C again cancels`.
+  `(40 now)` is the amount to call now. The line omits it when that
+  amount is 0. When the call takes the whole stack, the line shows
+  `(50 now, all-in)`. For Check/Fold: `Pre-move: Check/Fold · F again cancels`.
+  A narrow terminal gets a shorter form. The line must fit at 80x24 and
+  must never wrap.
+- The own seat box shows one line, `call any` or `check/fold`, where a
+  side line fits.
+- The key hints row, in the hand before the turn:
+  `F check/fold · C call any`. The two hints are a pair: a narrow footer
+  shows both hints or neither.
+- A fast second press of the same key cancels the pre-move, also before
+  the snapshot of the first press comes. The TUI uses the kind that it
+  sent until a snapshot can show the answer, and it sends the calls in
+  the order of the presses.
+- The help screen has no spare line at 80x24. The `F` and `C` rows
+  therefore also give the action before the turn.
+
+### The rules
+
+1. The server plays the pre-move in `Room.step`, at the same point where
+   it plays `DefaultAction` for an away player. No delay, no turn clock
+   and no turn alert come. The log shows the normal action line, for
+   example `Bob calls 40`. The other players cannot see that a pre-move
+   existed or fired.
+2. A pre-move fires one time only. The room deletes it before the engine
+   action. When the engine refuses the action, the turn of the player
+   starts as normal.
+3. A pre-move is for one street. A new street deletes every pre-move.
+4. The room also deletes a pre-move when the hand ends or a new hand
+   starts, when the player folds or goes all-in, when the player stands
+   up or leaves the seat, when an admin marks the period settled, and
+   when the player links a PIN profile (the old key and the new key). A
+   disconnect during the hand also deletes it.
+5. The away rule wins. When an away (disconnected) player gets the turn,
+   the room deletes the pre-move and plays `DefaultAction`, also for
+   Call any.
+6. Only the owner sees the pre-move: `Me.PreMove` in the owner's
+   snapshot, as `Me.ShowAtEnd`. No seat data and no log line show it.
+7. The server refuses a pre-move that is not valid. The TUI does not send
+   one in these cases. A key press can reach the server just after the
+   turn came, so the TUI must accept the refusal.
+8. A pre-move is a normal action for the engine and for the stats. It is
+   not a timeout: the player does not sit out after it.
+
+### Contract (additions to server/api.go)
+
+- `type PreMove int`, with `PreMoveNone` (the zero value),
+  `PreMoveCheckFold` and `PreMoveCallAny`.
+- `Me.PreMove PreMove`. The server fills it only in the owner's
+  snapshot. It is `PreMoveNone` when the player has no pre-move.
+- `func (s *Session) SetPreMove(k PreMove) error`. It is not a toggle.
+  The same kind again keeps the pre-move. Only `PreMoveNone` cancels,
+  and a cancel always returns nil. The other kind changes the pre-move.
+- `ErrCannotPreMove`: no live hand, a run-out, the caller is not dealt
+  in or folded or is all-in, it is the caller's turn now, or the kind is
+  unknown.
+- The TUI `session` interface (tui/model.go), `fakeSession` and
+  `nopSession` get `SetPreMove`.
+
+### Server
+
+- The bodies are in internal/server/premove.go.
+- `Room.preMoves map[string]preMove` keeps the pre-moves by account key,
+  as `away` and `showAtEnd` do. Each entry keeps the kind, the hand
+  number and the street. The map is in memory only.
+- At the start of each `step`, `prunePreMoves` deletes all pre-moves
+  when no hand is live or a run-out waits. It also deletes each
+  pre-move whose hand or street changed, or whose player is no longer
+  in the hand with chips (`liveWithChips`). This covers a new street, a
+  fold, an all-in and the fold of a stand-up.
+- In `step`, the away check comes first: `dropPreMove`, then
+  `actDefault`. Next, `firePreMove` plays the pre-move. It picks Check
+  when a check is legal. Else it picks Call for Call any and Fold for
+  Check/Fold. Then it calls `newTurn`, as `actDefault` does. `setClock`
+  and `setTurn` do not run for that player.
+- `endHand`, `startHand` and `markSettled` delete all pre-moves.
+  `standUp`, `linkPIN` (the old key and the target key) and
+  `handleClose` (a disconnect during the hand) call `dropPreMove`.
+
+### Batch 16 build notes
+
+- Tests: internal/server/premove_test.go has one test for each rule
+  (`TestPreMove...`). Two code changes that break the feature made the
+  tests fail: no pruning, and the pre-move before the away check.
+- The card stability test (internal/server/cardstab_test.go) has a
+  `preMove()` op with its own random source, so the random sequence of
+  the other ops does not change. The invariant `checkPreMove` checks
+  each snapshot: `Me.PreMove` is for the hand and the street of the
+  stored entry, the player is in the hand and must still act, and it is
+  not the player's turn.
+- A disconnect deletes the pre-move. A player who connects again before
+  the turn sees `PreMoveNone` and must choose again.

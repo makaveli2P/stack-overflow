@@ -436,6 +436,8 @@ func (s *Session) linkPIN(login, pin string) error {
 			r.dropSession(prev)
 		}
 		delete(r.away, target)
+		r.dropPreMove(old)
+		r.dropPreMove(target)
 		s.key, s.name = target, a.Name
 		r.sessions[target] = s
 		if oldName != a.Name {
