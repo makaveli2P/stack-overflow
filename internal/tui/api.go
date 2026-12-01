@@ -30,6 +30,11 @@ type Options struct {
 	// from a tea.Cmd (never from Update), because drawing takes time.
 	// nil disables screenshots.
 	Shot func(shot.Frame) (shot.Links, error)
+	// ShotLink gives the link of a shared screenshot (ChatLine.Shot) in
+	// the form that this viewer can open: the SSH layer puts in the
+	// address that the viewer's SSH client used. nil shows the link as
+	// it is.
+	ShotLink func(string) string
 }
 
 // New returns the model for one session. r is the session's lipgloss

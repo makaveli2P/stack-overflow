@@ -36,6 +36,7 @@ const (
 // shotState is the screenshot state of one session.
 type shotState struct {
 	hook func(shot.Frame) (shot.Links, error) // nil: screenshots are off
+	link func(string) string                  // Options.ShotLink; nil keeps the link
 	busy bool                                 // a shot runs now
 	last time.Time                            // the start of the last shot
 }
@@ -147,12 +148,21 @@ func (m *model) linkNotice(url string, forms ...string) notice {
 	return notice{text: forms[0], url: url, forms: forms, until: m.clock().Add(shotFor)}
 }
 
+// shotLink is the link of a shared screenshot (ChatLine.Shot) as this
+// viewer can open it (Options.ShotLink).
+func (m *model) shotLink(raw string) string {
+	if m.shot.link == nil || raw == "" {
+		return raw
+	}
+	return m.shot.link(raw)
+}
+
 // sharedShotNotice tells the viewer that another player shared a
 // screenshot in the chat. A line that the end of a hand posts is a new
 // line too.
 func (m *model) sharedShotNotice(c server.ChatLine) {
-	lead := c.Name + " shared a screenshot: "
-	m.notice = m.linkNotice(c.Shot, lead+c.Shot+shotLinkHint, lead+c.Shot, c.Name+": "+c.Shot)
+	lead, link := c.Name+" shared a screenshot: ", m.shotLink(c.Shot)
+	m.notice = m.linkNotice(link, lead+link+shotLinkHint, lead+link, c.Name+": "+link)
 }
 
 // shotTitle is the title bar of the PNG.

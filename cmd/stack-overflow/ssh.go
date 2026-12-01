@@ -108,7 +108,7 @@ func teaHandler(room *server.Room, port int, shots *shotLinks) bm.ProgramHandler
 		out := newLockedWriter(sessionOutput(s))
 		_, _ = io.WriteString(out, autoWrapOff)
 		s.Context().SetValue(outputKey{}, out)
-		m := tui.New(sess, bm.MakeRenderer(s), pty.Window.Width, pty.Window.Height, tui.Options{Alert: out.alert, Shot: shots.hook(s)})
+		m := tui.New(sess, bm.MakeRenderer(s), pty.Window.Width, pty.Window.Height, tui.Options{Alert: out.alert, Shot: shots.hook(s), ShotLink: shots.viewLink(s)})
 		guard := newInputGuard(sessionInput(s), s.Context().Done(), func(reason string) {
 			log.Warn("input limit: closing the connection",
 				"user", logSafe(s.User()), "addr", s.RemoteAddr().String(), "reason", reason)

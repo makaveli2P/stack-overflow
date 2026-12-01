@@ -81,6 +81,12 @@ func NewStore(cfg StoreConfig) *Store { return &Store{s: newStore(cfg)} }
 // nothing then.
 func (s *Store) Put(png []byte, name string) string { return s.s.put(png, name) }
 
+// IsPath reports whether p has the form of a path that Put returns:
+// "/" and a token of 10 characters of lowercase base32.
+func IsPath(p string) bool {
+	return len(p) == 1+tokenLen && p[0] == '/' && validToken(p[1:])
+}
+
 // Len returns the number of shots in the store, after expiry.
 func (s *Store) Len() int { return s.s.len() }
 

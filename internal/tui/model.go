@@ -191,6 +191,7 @@ func newModel(sess *server.Session, r *lipgloss.Renderer, width, height int, opt
 	m := newModelWith(sess, r, width, height, time.Now)
 	m.alert = opts.Alert
 	m.shot.hook = opts.Shot
+	m.shot.link = opts.ShotLink
 	return m
 }
 

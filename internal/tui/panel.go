@@ -186,8 +186,8 @@ func (m *model) chatLines(w int) []string {
 			// the link only in full, with no indent (batch 15); else a
 			// dim line says that it does not fit.
 			link = len(lines)
-			if lipgloss.Width(c.Shot) <= tw {
-				lines = append(lines, c.Shot)
+			if shotURL := m.shotLink(c.Shot); lipgloss.Width(shotURL) <= tw {
+				lines = append(lines, shotURL)
 			} else {
 				msg := shotLinkTooLong
 				if lipgloss.Width(msg) > tw {

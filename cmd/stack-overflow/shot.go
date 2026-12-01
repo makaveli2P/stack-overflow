@@ -7,6 +7,7 @@ import (
 	stdlog "log"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -85,6 +86,30 @@ func (l *shotLinks) hook(s ssh.Session) func(shot.Frame) (shot.Links, error) {
 			}
 		}
 		return links, nil
+	}
+}
+
+// viewLink returns the tui.Options.ShotLink hook for one SSH session, or
+// nil when screenshots are off. A shared link (ChatLine.Shot) holds the
+// address that the player who took the shot gave it: the office address,
+// for example. A viewer who joined over Tailscale cannot open that
+// address. The hook puts in the address that the viewer's SSH client
+// used (hostPort), as for the viewer's own links. It changes only a link
+// of this screenshot server, "http://<host>:<-shot-port>/<token>"; it
+// returns every other text as it is.
+func (l *shotLinks) viewLink(s ssh.Session) func(string) string {
+	if l == nil {
+		return nil
+	}
+	hp := l.hostPort(s.LocalAddr())
+	port := strconv.Itoa(l.port)
+	return func(link string) string {
+		u, err := url.Parse(link)
+		if err != nil || u.Scheme != "http" || u.User != nil || u.Port() != port ||
+			u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || !shot.IsPath(u.EscapedPath()) {
+			return link
+		}
+		return "http://" + hp + u.EscapedPath()
 	}
 }
 

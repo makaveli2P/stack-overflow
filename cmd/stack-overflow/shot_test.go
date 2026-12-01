@@ -509,3 +509,146 @@ func TestScreenshotOverSSH(t *testing.T) {
 		t.Fatal("no snapshot for another player")
 	}
 }
+
+// viewLink puts the viewer's own address in each link of this screenshot
+// server, so that a player who joined over Tailscale can open a link that
+// a player on the office network shared, and the other way round.
+func TestShotViewLink(t *testing.T) {
+	l := newShotLinks(shot.NewStore(shot.StoreConfig{}), 2280, "192.168.1.20")
+	view := func(ip string) func(string) string {
+		var a net.Addr
+		if ip != "" {
+			a = &net.TCPAddr{IP: net.ParseIP(ip), Port: 2222}
+		}
+		return l.viewLink(fakeAddrSession{local: a, user: "v"})
+	}
+	const office = "http://192.168.1.20:2280/zyxwvutsrq"
+	tailnet := view("100.74.82.43")
+	for _, tc := range []struct{ in, want string }{
+		{office, "http://100.74.82.43:2280/zyxwvutsrq"},
+		{"http://127.0.0.1:2280/abcdefgh23", "http://100.74.82.43:2280/abcdefgh23"},
+		{"http://[fe80::1%25en0]:2280/zyxwvutsrq", "http://100.74.82.43:2280/zyxwvutsrq"},
+		// Not a link of this server: no change.
+		{"http://192.168.1.20:8080/zyxwvutsrq", "http://192.168.1.20:8080/zyxwvutsrq"},
+		{"https://192.168.1.20:2280/zyxwvutsrq", "https://192.168.1.20:2280/zyxwvutsrq"},
+		{"http://192.168.1.20/zyxwvutsrq", "http://192.168.1.20/zyxwvutsrq"},
+		{"http://192.168.1.20:2280/s/zyxwvutsrq.png", "http://192.168.1.20:2280/s/zyxwvutsrq.png"},
+		{"http://192.168.1.20:2280/ZYXWVUTSRQ", "http://192.168.1.20:2280/ZYXWVUTSRQ"},
+		{"http://192.168.1.20:2280/zyxwvutsrq?x=1", "http://192.168.1.20:2280/zyxwvutsrq?x=1"},
+		{"http://192.168.1.20:2280/zyxwvutsrq?", "http://192.168.1.20:2280/zyxwvutsrq?"},
+		{"http://192.168.1.20:2280/zyxwvutsrq#x", "http://192.168.1.20:2280/zyxwvutsrq#x"},
+		{"http://u@192.168.1.20:2280/zyxwvutsrq", "http://u@192.168.1.20:2280/zyxwvutsrq"},
+		{"not a link", "not a link"},
+		{"", ""},
+	} {
+		if got := tailnet(tc.in); got != tc.want {
+			t.Errorf("viewLink(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+	// The office viewer and the host keep their own address.
+	if got := view("192.168.1.20")(office); got != office {
+		t.Errorf("office viewer link = %q", got)
+	}
+	if got := view("127.0.0.1")(office); got != "http://127.0.0.1:2280/zyxwvutsrq" {
+		t.Errorf("host link = %q", got)
+	}
+	// An unknown local address falls back to the banner address.
+	if got := view("")("http://100.74.82.43:2280/zyxwvutsrq"); got != office {
+		t.Errorf("fallback link = %q", got)
+	}
+	if got := view("::")("http://100.74.82.43:2280/zyxwvutsrq"); got != office {
+		t.Errorf("unspecified local address link = %q", got)
+	}
+	// An IPv4 client of a dual-stack listener.
+	if got := view("::ffff:100.74.82.43")(office); got != "http://100.74.82.43:2280/zyxwvutsrq" {
+		t.Errorf("mapped address link = %q", got)
+	}
+	// Screenshots off: no hook.
+	var off *shotLinks
+	if off.viewLink(fakeAddrSession{}) != nil {
+		t.Error("viewLink is not nil with screenshots off")
+	}
+}
+
+// Two viewers on two addresses of the server (127.0.0.1 and ::1, as the
+// office address and the Tailscale address): a link that one shares shows
+// in the chat panel of the other with the other's address.
+func TestSharedShotLinkPerViewerOverSSH(t *testing.T) {
+	store := shot.NewStore(shot.StoreConfig{})
+	room, err := server.NewRoom(server.Config{Seats: 4, SmallBlind: 5, BigBlind: 10, StartingStack: 1000, NextHandDelay: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go room.Run(ctx)
+	ln, err := net.Listen("tcp", "[::]:0")
+	if err != nil {
+		t.Skip("no dual-stack listener:", err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	const shotPort = 2299 // only the links use it
+	o := options{host: "::", port: port, shotPort: shotPort}
+	o.shots = newShotLinks(store, shotPort, "192.0.2.1")
+	srv, err := newSSHServer(o, filepath.Join(t.TempDir(), "hk"), room)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close(); cancel() })
+
+	open := func(addr, name string) (io.Writer, *syncBuffer) {
+		c := keyAuthClient(t, addr, name)
+		s, err := c.NewSession()
+		if err != nil {
+			t.Skip("cannot connect to", addr, err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		out := &syncBuffer{}
+		s.Stdout = out
+		in, _ := s.StdinPipe()
+		if err := s.RequestPty("xterm-256color", 50, 200, gossh.TerminalModes{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Shell(); err != nil {
+			t.Fatal(err)
+		}
+		return in, out
+	}
+	inA, outA := open(net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), "alice")
+	inB, outB := open(net.JoinHostPort("::1", strconv.Itoa(port)), "bob")
+	time.Sleep(1500 * time.Millisecond) // the colour query of wish times out
+	for _, in := range []io.Writer{inA, inB} {
+		_, _ = in.Write([]byte("x")) // its leaked reader eats one key
+	}
+	time.Sleep(300 * time.Millisecond)
+	for _, in := range []io.Writer{inA, inB} {
+		_, _ = in.Write([]byte("\r")) // save the name on the welcome screen
+	}
+	time.Sleep(500 * time.Millisecond)
+	_, _ = inA.Write([]byte("p"))
+
+	sp := strconv.Itoa(shotPort)
+	own := regexp.MustCompile(`http://127\.0\.0\.1:` + sp + `/([a-z2-7]{10})`)
+	var token string
+	deadline := time.Now().Add(10 * time.Second)
+	for token == "" && time.Now().Before(deadline) {
+		time.Sleep(100 * time.Millisecond)
+		if m := own.FindStringSubmatch(ansi.Strip(outA.String())); m != nil {
+			token = m[1]
+		}
+	}
+	if token == "" {
+		t.Fatalf("no link on the screen of alice:\n%s", ansi.Strip(outA.String()))
+	}
+	want := "http://[::1]:" + sp + "/" + token
+	for !strings.Contains(ansi.Strip(outB.String()), want) && time.Now().Before(deadline) {
+		time.Sleep(100 * time.Millisecond)
+	}
+	b := ansi.Strip(outB.String())
+	if !strings.Contains(b, want) {
+		t.Fatalf("bob does not see %s:\n%s", want, b)
+	}
+	if strings.Contains(b, "http://127.0.0.1:"+sp+"/") {
+		t.Errorf("bob sees the link of alice's address:\n%s", b)
+	}
+}
