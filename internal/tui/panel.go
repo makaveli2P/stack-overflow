@@ -231,7 +231,11 @@ func (m *model) playerLines(w int) []string {
 	if wide {
 		nameW = w - 19
 	}
-	head := fmt.Sprintf("%-3s%-*s %8s", "#", nameW+2, "Player", "Net")
+	netHead := "Net"
+	if m.friendly() {
+		netHead = "Play net" // The leaderboard shows the play ledger (batch 18).
+	}
+	head := fmt.Sprintf("%-3s%-*s %8s", "#", nameW+2, "Player", netHead)
 	if wide {
 		head += fmt.Sprintf(" %4s", "Buys")
 	}

@@ -42,8 +42,15 @@ func (f *fakeSession) record(c string) error {
 
 func (f *fakeSession) Updates() <-chan server.Snapshot { return f.ch }
 func (f *fakeSession) Sit(seat int) error              { return f.record(fmt.Sprintf("Sit(%d)", seat)) }
-func (f *fakeSession) SitWith(seat int, c server.SitChoice) error {
-	return f.record(fmt.Sprintf("SitWith(%d,%s)", seat, choiceName(c)))
+
+// SitWithMode records "SitWith(-1,buyin)" for a real game and
+// "SitWith(-1,buyin,friendly)" for a friendly game.
+func (f *fakeSession) SitWithMode(seat int, c server.SitChoice, friendly bool) error {
+	mode := ""
+	if friendly {
+		mode = ",friendly"
+	}
+	return f.record(fmt.Sprintf("SitWith(%d,%s%s)", seat, choiceName(c), mode))
 }
 func (f *fakeSession) Stand() error           { return f.record("Stand") }
 func (f *fakeSession) SitOut(out bool) error  { return f.record(fmt.Sprintf("SitOut(%v)", out)) }
@@ -73,6 +80,9 @@ func (f *fakeSession) Extend() error           { return f.record("Extend") }
 func (f *fakeSession) Panic() error            { return f.record("Panic") }
 func (f *fakeSession) Start() error            { return f.record("Start") }
 func (f *fakeSession) SetTableSettings(ts server.TableSettings) error {
+	if ts.Friendly {
+		return f.record(fmt.Sprintf("SetTableSettings(%d,%d,%d,friendly)", ts.SmallBlind, ts.BigBlind, ts.BuyIn))
+	}
 	return f.record(fmt.Sprintf("SetTableSettings(%d,%d,%d)", ts.SmallBlind, ts.BigBlind, ts.BuyIn))
 }
 func (f *fakeSession) ReleaseSeat() error { return f.record("ReleaseSeat") }

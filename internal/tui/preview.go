@@ -52,26 +52,26 @@ func Render(f Fixture, r *lipgloss.Renderer, w, h int) string {
 // nopSession is a session that does nothing; previews use it.
 type nopSession struct{}
 
-func (nopSession) Updates() <-chan server.Snapshot     { return nil }
-func (nopSession) Sit(int) error                       { return nil }
-func (nopSession) SitWith(int, server.SitChoice) error { return nil }
-func (nopSession) Stand() error                        { return nil }
-func (nopSession) Act(engine.Action) error             { return nil }
-func (nopSession) SitOut(bool) error                   { return nil }
-func (nopSession) Rebuy() error                        { return nil }
-func (nopSession) Chat(string) error                   { return nil }
-func (nopSession) ShareShot(string) (bool, error)      { return false, nil }
-func (nopSession) Close()                              {}
-func (nopSession) SetName(string) error                { return nil }
-func (nopSession) LinkPIN(string, string) error        { return nil }
-func (nopSession) RabbitHunt() error                   { return nil }
-func (nopSession) ShowCards(bool, bool) error          { return nil }
-func (nopSession) SetPreMove(server.PreMove) error     { return nil }
-func (nopSession) SetAlerts(bool) error                { return nil }
-func (nopSession) MarkSettled() error                  { return nil }
-func (nopSession) Extend() error                       { return nil }
-func (nopSession) Panic() error                        { return nil }
-func (nopSession) Start() error                        { return nil }
+func (nopSession) Updates() <-chan server.Snapshot               { return nil }
+func (nopSession) Sit(int) error                                 { return nil }
+func (nopSession) SitWithMode(int, server.SitChoice, bool) error { return nil }
+func (nopSession) Stand() error                                  { return nil }
+func (nopSession) Act(engine.Action) error                       { return nil }
+func (nopSession) SitOut(bool) error                             { return nil }
+func (nopSession) Rebuy() error                                  { return nil }
+func (nopSession) Chat(string) error                             { return nil }
+func (nopSession) ShareShot(string) (bool, error)                { return false, nil }
+func (nopSession) Close()                                        {}
+func (nopSession) SetName(string) error                          { return nil }
+func (nopSession) LinkPIN(string, string) error                  { return nil }
+func (nopSession) RabbitHunt() error                             { return nil }
+func (nopSession) ShowCards(bool, bool) error                    { return nil }
+func (nopSession) SetPreMove(server.PreMove) error               { return nil }
+func (nopSession) SetAlerts(bool) error                          { return nil }
+func (nopSession) MarkSettled() error                            { return nil }
+func (nopSession) Extend() error                                 { return nil }
+func (nopSession) Panic() error                                  { return nil }
+func (nopSession) Start() error                                  { return nil }
 
 func (nopSession) SetTableSettings(server.TableSettings) error { return nil }
 func (nopSession) ReleaseSeat() error                          { return nil }
@@ -171,7 +171,7 @@ func Fixtures() []Fixture {
 	return append([]Fixture{
 		headsUpPreflop(), sixFlopWaiting(), nineRiverRaise(), nineShowdown(),
 		spectator(), busted(), nineFlopBet(), chatOpen(), emptyRoom(),
-	}, slices.Concat(batch2Fixtures(), batch3Fixtures(), batch4Fixtures(), batch5Fixtures(), batch6Fixtures(), batch7Fixtures(), batch8Fixtures(), batch9Fixtures(), batch10Fixtures(), batch11Fixtures(), batch16Fixtures(), batch17Fixtures(), resitFixtures())...)
+	}, slices.Concat(batch2Fixtures(), batch3Fixtures(), batch4Fixtures(), batch5Fixtures(), batch6Fixtures(), batch7Fixtures(), batch8Fixtures(), batch9Fixtures(), batch10Fixtures(), batch11Fixtures(), batch16Fixtures(), batch17Fixtures(), resitFixtures(), batch18Fixtures())...)
 }
 
 func headsUpPreflop() Fixture {

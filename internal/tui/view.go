@@ -110,12 +110,15 @@ func (m *model) header(w int) string {
 	if n := len(m.snap.Spectators); n > 0 {
 		info += fmt.Sprintf(" · %d watching", n)
 	}
-	left := st.title.Render("♠ STACK OVERFLOW") + " " + st.dim.Render(info)
 	me := m.snap.Me
 	// The bank is the viewer's own; a shared frame leaves it out.
 	money := ""
 	if !m.public {
-		money = st.dim.Render(" · bank " + chips(me.Bank))
+		bank := " · bank "
+		if m.friendly() {
+			bank = " · play bank "
+		}
+		money = st.dim.Render(bank + chips(me.Bank))
 	}
 	if s, ok := m.standing(me.Name); ok {
 		net := st.dim
@@ -127,7 +130,43 @@ func (m *model) header(w int) string {
 		money = st.dim.Render(" · net ") + net.Render(signed(s.Net))
 	}
 	right := st.me.Render(me.Name) + money + st.dim.Render(" · ") + st.gold.Render("?") + st.dim.Render(" help")
-	return spread(left, right, w)
+	if m.friendly() && w-ansi.StringWidth(right)-1 < len(friendlyMark) {
+		// A very narrow header: the marker wins over the end of the right part.
+		right = fit(right, max(w-len(friendlyMark)-1, 0))
+	}
+	return spread(m.headerLeft(info, w-ansi.StringWidth(right)-1), right, w)
+}
+
+// friendlyMark is the header marker of a friendly game (batch 18).
+const friendlyMark = "FRIENDLY"
+
+// headerLeft returns the left part of the header for a width of avail
+// cells: the title, the marker of a friendly game and info. spread cuts
+// info at the end. When the title and the marker do not fit, the marker
+// comes first and the title goes, so that the marker shows also on a
+// narrow screen. The header never wraps.
+func (m *model) headerLeft(info string, avail int) string {
+	st := m.st
+	title := st.title.Render("♠ STACK OVERFLOW")
+	if !m.friendly() {
+		return title + " " + st.dim.Render(info)
+	}
+	mark := st.shown.Render(friendlyMark) // the colour of the notices, in bold
+	if st.noColor {
+		mark = bold(friendlyMark)
+	}
+	// Info needs 4 cells after the marker: " · " and one cell for at least
+	// the ellipsis of spread. With less room, spread would cut the marker.
+	withTitle := ansi.StringWidth(title) + 1 + len(friendlyMark)
+	switch {
+	case withTitle+4 <= avail:
+		return title + " " + mark + st.dim.Render(" · "+info)
+	case withTitle <= avail:
+		return title + " " + mark
+	case len(friendlyMark)+4 <= avail:
+		return mark + st.dim.Render(" · "+info)
+	}
+	return mark // spread must not cut the marker
 }
 
 // footer returns the lines under the table: the action or status line,
@@ -320,7 +359,12 @@ func (m *model) statusLine(w int) string {
 			return line
 		}
 		buy := "bank " + chips(m.snap.Me.Bank)
-		if m.snap.Me.Bank <= 0 {
+		switch {
+		case m.friendly() && m.snap.Me.Bank <= 0:
+			buy = "free play chips: " + chips(m.snap.Config.StartingStack)
+		case m.friendly():
+			buy = "play bank " + chips(m.snap.Me.Bank)
+		case m.snap.Me.Bank <= 0:
 			buy = "you buy in for " + chips(m.snap.Config.StartingStack)
 		}
 		return line + st.dim.Render(" ("+buy+")")
@@ -614,6 +658,9 @@ func (m *model) hintsLine(w int) string {
 		}
 	case modeStakes:
 		hs = []rankedHint{{"↑/↓", "choose", 2}, {"0-9", "type", 1}, {"Enter", "save", 0}, {"Esc", "cancel", 0}}
+		if m.set.onSwitch() {
+			hs[1] = rankedHint{"Tab", "on/off", 1}
+		}
 	default:
 		me, seated := m.mySeat()
 		switch {

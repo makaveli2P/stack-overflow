@@ -8,11 +8,35 @@ package tui
 import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
+
+	"github.com/makaveli2p/stack-overflow/internal/server"
 )
 
 // resitTitle is the title of the sit picker while the room holds a seat
-// for the viewer.
+// for the viewer. A change to a friendly game or back to real money has
+// its own title (batch 18, see resitTitleOf).
 const resitTitle = "STAKES CHANGED"
+
+// The titles and notes of the picker for a change of the mode (batch 18).
+const (
+	friendlyTitle  = "FRIENDLY GAME"
+	realMoneyTitle = "REAL MONEY"
+	friendlyResit  = "Friendly game: play chips, nothing counts."
+	realMoneyResit = "Real money counts again."
+)
+
+// resitTitleOf returns the title of the picker for the held seat n.
+func resitTitleOf(n *server.ResitNotice) string {
+	switch {
+	case n == nil:
+		return resitTitle
+	case n.Settings.Friendly:
+		return friendlyTitle
+	case n.EndedFriendly:
+		return realMoneyTitle
+	}
+	return resitTitle
+}
 
 // syncResit opens the sit picker when the room holds a seat for the viewer
 // and the viewer did not answer the notice yet. Update calls it after each
@@ -43,7 +67,7 @@ func (m *model) syncResit() {
 // openResit opens the sit picker for a held seat. The help closes, so that
 // the viewer sees the picker.
 func (m *model) openResit() {
-	m.mode, m.pick, m.help = modeSit, sitPicker{resit: true}, false
+	m.mode, m.pick, m.help = modeSit, sitPicker{resit: true, friendly: m.friendly()}, false
 }
 
 // answerResit marks the notice of the held seat as answered: the viewer
@@ -73,7 +97,9 @@ func (m *model) releaseSeat() tea.Cmd {
 // resitHeading returns the lines at the top of the picker for a held
 // seat, each at most w cells wide: "dhruv changed the stakes:" and
 // "blinds 10/20 · buy-in 2,000 chips (₹400)". A narrow box gets the
-// blinds and the buy-in on two lines.
+// blinds and the buy-in on two lines. For a friendly game the buy-in has
+// no money, and a last line says that nothing counts. After the end of a
+// friendly game, a last line says that real money counts again.
 func (m *model) resitHeading(w int) []string {
 	st := m.st
 	n := m.snap.Me.Resit
@@ -83,7 +109,7 @@ func (m *model) resitHeading(w int) []string {
 	ts := n.Settings
 	blinds := "blinds " + chips(ts.SmallBlind) + "/" + chips(ts.BigBlind)
 	buyIn := "buy-in " + chips(ts.BuyIn) + " chips"
-	if cash := m.settingsMoney(ts.BuyIn); cash != "" {
+	if cash := m.settingsMoney(ts.BuyIn); cash != "" && !ts.Friendly {
 		buyIn += " (" + cash + ")"
 	}
 	lines := []string{st.me.Render(n.By) + st.text.Render(" changed the stakes:")}
@@ -91,6 +117,12 @@ func (m *model) resitHeading(w int) []string {
 		lines = append(lines, st.text.Render(one))
 	} else {
 		lines = append(lines, st.text.Render(blinds), st.text.Render(buyIn))
+	}
+	switch {
+	case ts.Friendly:
+		lines = append(lines, st.info.Render(friendlyResit))
+	case n.EndedFriendly:
+		lines = append(lines, st.info.Render(realMoneyResit))
 	}
 	for i, l := range lines {
 		lines[i] = ansi.Truncate(l, w, "…")

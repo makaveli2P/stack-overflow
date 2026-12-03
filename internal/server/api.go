@@ -137,6 +137,11 @@ type ChatLine struct {
 }
 
 // Standing is one row of the leaderboard.
+//
+// Batch 18: in a friendly game (TableSettings.Friendly), Net and BuyIns
+// come from the play ledger: play bank + play stack - the play chips that
+// the room gave, and the number of free buy-ins. Settle-up and the stats
+// keep the real values.
 type Standing struct {
 	Name    string
 	Net     int64 // bank + chips on the table - total buy-ins
@@ -146,6 +151,11 @@ type Standing struct {
 }
 
 // Me describes the session's own player.
+//
+// Batch 18: in a friendly game (TableSettings.Friendly), Bank is the play
+// bank. No hand of a friendly game changes the real bank, and no snapshot
+// carries the real bank while the friendly game runs. Each text that
+// shows Bank then names it "play bank".
 type Me struct {
 	Key  string // the identity passed to Connect
 	Name string // display name
@@ -194,6 +204,11 @@ type ResitNotice struct {
 	By       string        // the name of the admin who changed the stakes
 	Settings TableSettings // the new stakes
 	Seat     int           // the held seat
+	// EndedFriendly is true when a change after the stand-up of the
+	// player ended a friendly game (batch 18): real money counts again.
+	// It stays true for a next change in the real game, until the player
+	// sits again.
+	EndedFriendly bool
 }
 
 // RabbitHand is the hand a player would have had (Me.RabbitHand).
@@ -485,6 +500,20 @@ const (
 // the hold.
 func (s *Session) SitWith(seat int, c SitChoice) error { return s.sitWith(seat, c) }
 
+// ErrModeChanged is the error of SitWithMode when the host started or
+// ended a friendly game after the client showed the buy-in (batch 18).
+var ErrModeChanged = errors.New("the host changed the game mode: look at the buy-in again, then sit")
+
+// SitWithMode is SitWith for a client that showed the buy-in of one mode
+// (batch 18). friendly is the mode that the client showed
+// (Snapshot.Settings.Friendly). When the live mode is different, the
+// player does not sit, and SitWithMode returns ErrModeChanged. Thus a sit
+// that the player saw as free play chips never buys real chips, and a sit
+// that the player saw as real money never becomes a play sit.
+func (s *Session) SitWithMode(seat int, c SitChoice, friendly bool) error {
+	return s.sitWithMode(seat, c, friendly)
+}
+
 // Stand leaves the seat. Chips behind go back to the bank. A live hand is folded.
 // Batch 17: for a player without a seat whose seat the room holds
 // (Me.Resit), Stand gives up the held seat and returns nil.
@@ -679,6 +708,14 @@ type TableSettings struct {
 	// BuyIn is the chips for each buy-in, rebuy and top-up
 	// (Config.StartingStack).
 	BuyIn int64
+	// Friendly is true for a friendly game (batch 18): the players play
+	// with play chips, and nothing counts. The room gives each buy-in,
+	// rebuy and top-up as free play chips from a play ledger. No hand of
+	// a friendly game changes a bank, a buy-in count, a stat, the seated
+	// time or settle-up. The leaderboard shows the play ledger. The
+	// blinds and the buy-in have the same rules in both modes. Like the
+	// stakes, the mode is in memory only: each start is a real game.
+	Friendly bool
 }
 
 const (
@@ -743,6 +780,17 @@ func CheckTableSettings(ts TableSettings, chipsPerUnit int64) error {
 // at least one player stood up, the one log line is, for example, "dhruv
 // changed the stakes to 10/20, buy-in 2,000 chips (₹400). Everyone sits
 // again." The next hand starts only when 2 players sit again.
+//
+// Batch 18: ts.Friendly starts or ends a friendly game, with the same
+// rules (admin only, between hands, the same values change nothing). A
+// change of only Friendly does not check the live stakes again. A change
+// of Friendly stands up every seated player as above. Each stack goes to
+// the bank of the old mode: a real stack to the real bank, a play stack
+// to the play bank. The end of a friendly game deletes every play ledger.
+// The log line is "dhruv started a friendly game: play chips, nothing
+// counts. Everyone sits again." or "dhruv ended the friendly game. Real
+// money counts again. Everyone sits again." In a friendly game the log
+// lines name the buy-in in chips only, with no money.
 func (s *Session) SetTableSettings(ts TableSettings) error { return s.setTableSettings(ts) }
 
 // ReleaseSeat gives up the seat that the room holds for the caller after a

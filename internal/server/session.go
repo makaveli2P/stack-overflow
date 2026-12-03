@@ -132,7 +132,9 @@ func (r *Room) standUp(key, name string) error {
 	if committed > 0 && r.table.InHand() {
 		r.leftInHand[key] += committed
 	}
-	r.account(key, name).Bank += chips
+	// In a friendly game the chips are play chips: they go to the play
+	// bank (see Room.book).
+	r.book(key, name).deposit(chips)
 	r.save()
 	return nil
 }

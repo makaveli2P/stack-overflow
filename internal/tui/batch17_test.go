@@ -160,15 +160,17 @@ func TestSettingsTyping(t *testing.T) {
 	// The first digit replaces the prefilled value; the next digits append.
 	h.press("u", "2", "0", "0", "0")
 	wantSettings(t, h, 2000, 5, 10)
-	// ↓ goes to the small blind; Tab to the big blind; ↓ wraps to the buy-in.
-	h.press("down", "1", "0", "tab", "2", "0", "down")
+	// ↓ goes to the small blind; Tab to the big blind; ↓ to the friendly
+	// game switch (batch 18); ↓ wraps to the buy-in.
+	h.press("down", "1", "0", "tab", "2", "0", "down", "down")
 	wantSettings(t, h, 2000, 10, 20)
 	if h.m.set.cursor != setBuyIn {
 		t.Fatalf("cursor = %d, want the buy-in", h.m.set.cursor)
 	}
-	// ↑ wraps to the big blind. ⌫ deletes the last digit of the prefilled
-	// value, and a digit then appends.
-	h.press("up", "backspace", "5")
+	// ↑ wraps to the friendly game switch, and ↑ again goes to the big
+	// blind. ⌫ deletes the last digit of the prefilled value, and a digit
+	// then appends.
+	h.press("up", "up", "backspace", "5")
 	wantSettings(t, h, 2000, 10, 25)
 	// Shift+Tab goes up. Ctrl+H deletes a digit in the box: it is not the
 	// panic key here. Ctrl+U clears the field.

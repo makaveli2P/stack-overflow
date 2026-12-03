@@ -444,7 +444,7 @@ becomes all-in, and the editor shows "ALL-IN" before you push Enter.
 | `1` | Show your left card. The winner of a hand without a showdown can do this. A player who folded in the hand can do this too. See [Show a folded hand](#show-a-folded-hand). |
 | `2` | Show your right card. |
 | `3` | Show both cards. |
-| `U` | Open the table settings: change the buy-in and the blinds. Only the host and the admins can do this. It also works before the first hand. See [Table settings](#table-settings). |
+| `U` | Open the table settings: change the buy-in and the blinds, or start a friendly game. Only the host and the admins can do this. It also works before the first hand. See [Table settings](#table-settings). |
 
 ### After you fold, during the hand
 
@@ -974,8 +974,9 @@ new start: the players sit down again, and one of them pushes `G`.
 
 ## Table settings
 
-The host can change the buy-in and the blinds while the server runs. An
-admin can do this too (see [Admins](#admins)). The defaults are a buy-in
+The host can change the buy-in and the blinds while the server runs, and
+can start a [friendly game](#friendly-game). An admin can do this too (see
+[Admins](#admins)). The defaults are a buy-in
 of 1,000 chips (₹200) and blinds of 5/10. A change lasts until the server
 stops (see "After a restart" below).
 
@@ -988,9 +989,10 @@ stops (see "After a restart" below).
    ```
    ╭─ TABLE SETTINGS ───────────────────────────╮
    │                                            │
-   │   Buy-in              2,000  chips = ₹400  │
-   │   Small blind            10                │
-   │ ▸ Big blind             20▏                │
+   │   Buy-in               2,000  chips = ₹400 │
+   │   Small blind             10               │
+   │ ▸ Big blind              20▏               │
+   │   Friendly game          Off               │
    │                                            │
    │ ↑/↓ choose · 0-9 type · Enter save         │
    │ ⌫ delete · Esc cancel                      │
@@ -998,10 +1000,12 @@ stops (see "After a restart" below).
    ```
 
 3. Push `↑` or `↓` to choose a line. `Tab` and `Shift+Tab` also move
-   between the lines. Then type the new number. The first digit replaces
-   the number, and the next digits go after it. `⌫` deletes one digit,
+   between the lines, except on the "Friendly game" line. Then type the
+   new number. The first digit replaces the number, and the next digits
+   go after it. `⌫` deletes one digit,
    and `Ctrl+U` clears the line. The money value of the buy-in changes as
-   you type.
+   you type. On the "Friendly game" line, push `Tab` (or `←` or `→`) to
+   turn the friendly game on or off (see [Friendly game](#friendly-game)).
 4. Push Enter to save. While the server saves, the box shows "Saving…".
    Push Esc to close the box with no change.
 
@@ -1082,6 +1086,53 @@ does not save the settings in the state file. Each start uses the
 `-sb`, `-bb` and `-stack` flags, or their defaults: blinds of 5/10 and a
 buy-in of 1,000 chips (₹200). To start with other stakes each time, type
 the flags, for example `./bin/stack-overflow -sb 10 -bb 20 -stack 2000`.
+
+## Friendly game
+
+In a friendly game, nothing counts. Everyone plays with free play chips.
+Use it to teach a new player, to try other blinds, or to play for fun at
+the end of the night.
+
+To start a friendly game:
+
+1. Wait until the hand ends.
+2. Push `U`, and push `↑` to go to the "Friendly game" line.
+3. Push Space. The line says `On`, and a note says `play chips · no money
+   or stats count`. You can also change the blinds and the buy-in now.
+4. Push Enter.
+
+To end it, do the same steps and turn the line `Off`.
+
+**What happens.**
+
+- Every player stands up and sits again, as with a change of the stakes.
+  Your real chips go back to your real bank. The box that opens is
+  called "FRIENDLY GAME". At the end of the friendly game, the box is
+  called "REAL MONEY", and your play chips go away.
+- The top of the screen shows `FRIENDLY` before the blinds.
+- Each buy-in, rebuy and top-up gives free play chips, in the same
+  amounts as in a real game. When you stand up, your play chips go to
+  your play bank. The sit-down picker shows `Play bank` and `play chips
+  (free)`. Your profile (`M`) shows your `Play bank`. No screen shows
+  money for play chips.
+- When the host starts or ends a friendly game while your sit-down
+  picker is open, the picker closes, and a line tells you about the
+  change. Push `S` again to see the new buy-in. When your sit arrives
+  after the change, you do not sit, and nothing is taken from your bank.
+- The leaderboard shows the play chips, so you can see who wins the
+  friendly game. Its column is called `Play net`.
+- No hand of a friendly game changes your real bank, your buy-ins,
+  settle-up or your stats. The time at the table does not count either.
+  The stats screen says `Friendly game on: these hands do not count.`
+  Settle-up shows the real money only.
+- The log shows one line for everyone, for example `Alice started a
+  friendly game: play chips, nothing counts. Everyone sits again.` and
+  `Alice ended the friendly game. Real money counts again. Everyone sits
+  again.`
+
+**After a restart.** Each start of the server is a real game. When the
+server stops during a friendly game, also after a crash, the play chips
+go away, and every real bank stays exactly as it was.
 
 ## Rabbit hunt and show
 

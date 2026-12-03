@@ -33,29 +33,50 @@ const (
 // not the field, refuses a buy-in that is too high.
 const maxSetting = 999_999_999
 
-// The fields of the box, in the order of the rows.
+// The fields of the box, in the order of the rows. The first numStakes
+// fields are numbers. The last row is the friendly game switch (batch 18).
 const (
 	setBuyIn = iota
 	setSmallBlind
 	setBigBlind
+	setFriendly
 	numSettings
+	numStakes = setFriendly
 )
 
 // settingsLabels are the row labels, by field.
-var settingsLabels = [numSettings]string{setBuyIn: "Buy-in", setSmallBlind: "Small blind", setBigBlind: "Big blind"}
+var settingsLabels = [numSettings]string{setBuyIn: "Buy-in", setSmallBlind: "Small blind", setBigBlind: "Big blind", setFriendly: "Friendly game"}
+
+// settingsLabelW is the width of the label column of the box.
+const settingsLabelW = 13
+
+// friendlyNote is the line under the Friendly game row while the switch is
+// on.
+const friendlyNote = "play chips · no money or stats count"
 
 // settingsForm is the state of the table settings box.
 type settingsForm struct {
-	vals   [numSettings]int64
-	cursor int  // the highlighted field
-	typing bool // the last key changed the field, so the next digit appends
-	busy   bool // a SetTableSettings call is running
-	err    string
+	vals     [numStakes]int64
+	friendly bool // the friendly game switch (batch 18)
+	cursor   int  // the highlighted field
+	typing   bool // the last key changed the field, so the next digit appends
+	busy     bool // a SetTableSettings call is running
+	err      string
 }
 
 // settings returns the values of the box.
 func (f *settingsForm) settings() server.TableSettings {
-	return server.TableSettings{SmallBlind: f.vals[setSmallBlind], BigBlind: f.vals[setBigBlind], BuyIn: f.vals[setBuyIn]}
+	return server.TableSettings{SmallBlind: f.vals[setSmallBlind], BigBlind: f.vals[setBigBlind], BuyIn: f.vals[setBuyIn],
+		Friendly: f.friendly}
+}
+
+// onSwitch reports whether the cursor is on the friendly game switch.
+func (f *settingsForm) onSwitch() bool { return f.cursor == setFriendly }
+
+// toggle turns the friendly game switch on or off.
+func (f *settingsForm) toggle() {
+	f.friendly = !f.friendly
+	f.typing, f.err = false, ""
 }
 
 // move highlights the field step rows down, and wraps at the ends. The
@@ -66,7 +87,11 @@ func (f *settingsForm) move(step int) {
 }
 
 // digit appends a typed digit, or starts a new number after other keys.
+// On the switch, a digit does nothing.
 func (f *settingsForm) digit(d int64) {
+	if f.onSwitch() {
+		return
+	}
 	v := &f.vals[f.cursor]
 	if !f.typing {
 		*v, f.typing = 0, true
@@ -79,12 +104,18 @@ func (f *settingsForm) digit(d int64) {
 
 // backspace deletes the last digit, also of a prefilled number.
 func (f *settingsForm) backspace() {
+	if f.onSwitch() {
+		return
+	}
 	f.vals[f.cursor] /= 10
 	f.typing, f.err = true, ""
 }
 
 // clear deletes the whole number of the field.
 func (f *settingsForm) clear() {
+	if f.onSwitch() {
+		return
+	}
 	f.vals[f.cursor] = 0
 	f.typing, f.err = true, ""
 }
@@ -98,6 +129,10 @@ func (m *model) liveSettings() server.TableSettings {
 	c := m.snap.Config
 	return server.TableSettings{SmallBlind: c.SmallBlind, BigBlind: c.BigBlind, BuyIn: c.StartingStack}
 }
+
+// friendly reports whether the table plays a friendly game (batch 18): the
+// chips are play chips, so no text shows their money.
+func (m *model) friendly() bool { return m.snap.Settings.Friendly }
 
 // canSettings reports whether U opens the box now: the viewer is an admin
 // and no hand is live.
@@ -119,14 +154,16 @@ func (m *model) openSettings() tea.Cmd {
 	ts := m.liveSettings()
 	m.set = settingsForm{}
 	m.set.vals[setBuyIn], m.set.vals[setSmallBlind], m.set.vals[setBigBlind] = ts.BuyIn, ts.SmallBlind, ts.BigBlind
+	m.set.friendly = ts.Friendly
 	m.mode, m.help = modeStakes, false
 	return nil
 }
 
 // settingsKey handles the box. Digits type, ↑/↓ (or Tab) choose a field,
 // ⌫ deletes a digit, Ctrl+U clears the field, Enter saves and Esc closes
-// the box. Other keys do nothing, so that they cannot work as table keys
-// behind the box.
+// the box. On the Friendly game row, Tab, ← and → turn the switch on or
+// off (Tab does not go to the next row there), and digits do nothing. Other keys do nothing, so that they cannot
+// work as table keys behind the box.
 func (m *model) settingsKey(k tea.KeyMsg) tea.Cmd {
 	f := &m.set
 	key := k.String()
@@ -140,10 +177,22 @@ func (m *model) settingsKey(k tea.KeyMsg) tea.Cmd {
 	switch key {
 	case "up", "shift+tab":
 		f.move(-1)
-	case "down", "tab":
+	case "down":
 		f.move(1)
+	case "tab":
+		// On the Friendly game row, Tab turns the switch on or off. On
+		// the other rows, Tab goes to the next row.
+		if f.onSwitch() {
+			f.toggle()
+		} else {
+			f.move(1)
+		}
 	case "enter":
 		return m.saveSettings()
+	case "left", "right":
+		if f.onSwitch() {
+			f.toggle()
+		}
 	case "backspace":
 		f.backspace()
 	case "ctrl+u":
@@ -173,15 +222,21 @@ func (m *model) saveSettings() tea.Cmd {
 		m.flash(settingsSame, false)
 		return nil
 	}
-	// The room checks the money rate only for a new buy-in (see
-	// Session.SetTableSettings), so the box does the same.
+	// The room checks the money rate only for a new buy-in, and it does
+	// not check the live stakes when only the friendly game switch
+	// changes (see Session.SetTableSettings). The box does the same.
+	live := m.liveSettings()
 	cpu := m.perUnit()
-	if ts.BuyIn == m.liveSettings().BuyIn {
+	if ts.BuyIn == live.BuyIn {
 		cpu = 1
 	}
-	if err := server.CheckTableSettings(ts, cpu); err != nil {
-		f.err = err.Error()
-		return nil
+	stakes := ts
+	stakes.Friendly = live.Friendly
+	if stakes != live {
+		if err := server.CheckTableSettings(ts, cpu); err != nil {
+			f.err = err.Error()
+			return nil
+		}
 	}
 	f.busy, f.err = true, ""
 	s := m.sess
@@ -233,7 +288,8 @@ func (m *model) syncSettings() {
 // ---- drawing ----
 
 // settingsMoney returns the money of a buy-in, for example "₹400", or ""
-// when the room has no currency.
+// when the room has no currency. The caller leaves it out for play chips
+// (batch 18).
 func (m *model) settingsMoney(buyIn int64) string {
 	c := m.currency()
 	if c == "" {
@@ -242,38 +298,69 @@ func (m *model) settingsMoney(buyIn int64) string {
 	return money(toMoney(buyIn, m.perUnit()), c)
 }
 
+// onOff is the text of the friendly game switch.
+func onOff(on bool) string {
+	if on {
+		return "On"
+	}
+	return "Off"
+}
+
 // settingsBox draws the box. It is at most w cells wide.
 func (m *model) settingsBox(w int) string {
 	st := m.st
 	f := m.set
-	rows := make([]string, numSettings)
+	var rows []string
 	wide := 0
 	for i := range numSettings {
-		shown := chips(f.vals[i])
-		cursor, label := "  ", st.text.Render(padRight(settingsLabels[i], 12))
+		var shown string
+		if i == setFriendly {
+			shown = onOff(f.friendly)
+		} else {
+			shown = chips(f.vals[i])
+		}
+		cursor, label := "  ", st.text.Render(padRight(settingsLabels[i], settingsLabelW))
 		value := st.bold.Render(fmt.Sprintf(" %12s ", shown))
 		if i == f.cursor {
-			if f.typing && !f.busy {
+			if f.typing && !f.busy && i != setFriendly {
 				shown += "▏"
 				if f.vals[i] == 0 {
 					shown = "▏"
 				}
 			}
-			cursor, label = st.cursor.Render("▸ "), st.gold.Render(padRight(settingsLabels[i], 12))
+			cursor, label = st.cursor.Render("▸ "), st.gold.Render(padRight(settingsLabels[i], settingsLabelW))
 			value = st.inputBox.Bold(true).Render(fmt.Sprintf(" %12s ", shown))
 		}
-		rows[i] = cursor + label + value
+		row := cursor + label + value
 		if i == setBuyIn {
-			rows[i] += st.dim.Render(" chips")
-			if cash := m.settingsMoney(f.vals[i]); cash != "" {
-				rows[i] += st.dim.Render(" = ") + st.text.Render(cash)
+			// The value follows the switch in the box: play chips have
+			// no money.
+			switch cash := m.settingsMoney(f.vals[i]); {
+			case f.friendly:
+				row += st.dim.Render(" play chips")
+			case cash != "":
+				row += st.dim.Render(" chips = ") + st.text.Render(cash)
+			default:
+				row += st.dim.Render(" chips")
 			}
 		}
-		wide = max(wide, ansi.StringWidth(rows[i]))
+		rows = append(rows, row)
+		wide = max(wide, ansi.StringWidth(row))
+		if i == setFriendly && f.friendly {
+			note := "    " + st.dim.Render(friendlyNote)
+			rows = append(rows, note)
+			wide = max(wide, ansi.StringWidth(note))
+		}
 	}
 	hints := []string{
 		m.hintText([]hint{{"↑/↓", "choose"}, {"0-9", "type"}, {"Enter", "save"}}),
 		m.hintText([]hint{{"⌫", "delete"}, {"Esc", "cancel"}}),
+	}
+	if f.onSwitch() {
+		hints = []string{
+			m.hintText([]hint{{"↑/↓", "choose"}, {"Tab", "on/off"}, {"Enter", "save"}}),
+			m.hintText([]hint{{"Esc", "cancel"}}),
+		}
 	}
 	if f.busy {
 		hints = []string{st.dim.Render("Saving…"), m.hintText([]hint{{"Esc", "close"}})}

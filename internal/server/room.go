@@ -123,6 +123,14 @@ type Room struct {
 	// key (batch 17, see Me.Resit). Nobody else can sit in a held seat.
 	// It is in memory only.
 	held map[string]heldSeat
+	// friendly is TableSettings.Friendly (batch 18): the table plays a
+	// friendly game with play chips, and nothing counts. play is the play
+	// ledger of each key in that game. dealtFriendly is the mode of the
+	// last hand dealt: endHand reads it, not friendly. All three are in
+	// memory only, so each start is a real game.
+	friendly      bool
+	play          map[string]*playLedger
+	dealtFriendly bool
 }
 
 // Session is one connected client.
@@ -263,6 +271,7 @@ func newRoomWith(cfg Config, opt options) (r *Room, err error) {
 		showAtEnd:    make(map[string][2]bool),
 		preMoves:     make(map[string]preMove),
 		held:         make(map[string]heldSeat),
+		play:         make(map[string]*playLedger),
 		log:          ring[string]{max: maxLogLines},
 		chat:         ring[ChatLine]{max: maxChatLines},
 	}
@@ -373,12 +382,24 @@ func (r *Room) save() {
 	r.noteSave(saveState(r.cfg.StatePath, r.diskView()))
 }
 
-// tableChips returns the chips of each seated key: the stack, plus the chips
+// tableChips returns the real chips on the table of each key (see
+// seatChips). In a friendly game every chip on the table is a play chip,
+// and every real stack is in the real bank (setTableSettings stood up
+// everyone before the mode changed). So it returns no chips then: the
+// state file, settle-up and the stats never count a play chip.
+func (r *Room) tableChips() map[string]int64 {
+	if r.friendly {
+		return make(map[string]int64)
+	}
+	return r.seatChips()
+}
+
+// seatChips returns the chips of each seated key: the stack, plus the chips
 // that the player put in during the live hand. It also returns the chips that
 // a key put in during the live hand before it stood up (leftInHand), because
 // those chips stay in the pot. The live hand thus counts as not played yet,
 // so a restart can refund it and the leaderboard does not move with each bet.
-func (r *Room) tableChips() map[string]int64 {
+func (r *Room) seatChips() map[string]int64 {
 	onTable := make(map[string]int64)
 	view := r.table.View("")
 	if view.InHand {
@@ -401,6 +422,8 @@ func (r *Room) tableChips() map[string]int64 {
 
 // diskView returns the state as it must be on disk: chips on the table (see
 // tableChips) count as bank, and the hand counter is the last hand dealt.
+// In a friendly game no play chip goes to the file: a restart after a crash
+// then keeps the real banks exactly and loses the play chips.
 func (r *Room) diskView() *state {
 	onTable := r.tableChips()
 	out := *r.st

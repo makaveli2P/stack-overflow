@@ -25,7 +25,8 @@ data in `~/.stack-overflow/`.
 
 By default, the buy-in is 1,000 chips (₹200) and the blinds are 5/10.
 Between hands, the host can change them with `U`. A change lasts until the
-server stops.
+server stops. With `U`, the host can also start a friendly game: free
+play chips, and no money or stats count.
 
 ## Play
 

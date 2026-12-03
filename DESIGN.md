@@ -1910,3 +1910,238 @@ key).
   stops the server before it makes a file
   (`TestFlagSettingsStopBeforeFiles`). `TestTableSettingsKeptRate` tests
   a change of only the blinds at a kept money rate.
+
+## Batch 18: friendly game
+
+The host can switch the table to a "friendly game" in the TABLE SETTINGS
+box (key `U`). In a friendly game, nothing counts: the players play with
+play chips, and no hand changes the money or the stats. The user chose
+"nothing counts" over "the stats count and the money does not".
+
+The friendly game is a field of `TableSettings`. A room owns its
+`TableSettings` (batch 17), so each room of the rooms feature (GitHub
+issue #3) can be a friendly game or a real game.
+
+### The rules
+
+1. `TableSettings.Friendly` starts and ends a friendly game.
+   `Session.SetTableSettings` takes it with the rules of the stakes: only
+   an admin (`ErrNotAdmin`), not during a hand or a paused run-out
+   (`ErrHandLive`), and the same values again return nil and change
+   nothing. The rules for the blinds and the buy-in are the same in both
+   modes. A change of only `Friendly` keeps the live stakes, so the room
+   does not check them again.
+2. A change of `Friendly`, alone or with the stakes, is a real change:
+   `resitAll` stands up every seated player, the room holds the seats of
+   the players with a session, and `Me.Resit.Settings` carries
+   `Friendly`. `resitAll` runs before the mode changes, so each stack
+   goes to the bank of the old mode: a real stack to the real bank, a
+   play stack to the play bank.
+3. The mode is in memory only, as the stakes are. Each start of the
+   server is a real game. The state file has no field for it.
+4. Play chips. While a friendly game runs, the room keeps a play ledger
+   for each account key (`Room.play`, type `playLedger`): the play bank,
+   the number of free buy-ins and the play chips that the room gave. It
+   has the same shape as the money fields of `account`.
+   - `Room.book` returns the ledger of the live mode: the play ledger in
+     a friendly game, else the account. The interface `chipBook` (`bank`,
+     `take`, `deposit`) is the one code path of a sit, a rebuy, a top-up
+     and a stand-up in both modes.
+   - A sit, a rebuy and a top-up use the rules of a real game
+     (`planSit`, `planStack`): the play bank first, then free play chips
+     for the rest. `SitWholeBank` with an empty play bank gives a free
+     buy-in. The real `Bank`, `BuyIns`, `BoughtChips` and `TotalBuyIns`
+     do not change.
+   - A stand-up puts the play stack in the play bank.
+   - `Me.Bank` is the play bank in a friendly game, so the sit picker,
+     the rebuy line and the `S` key of the TUI use one rule in both
+     modes.
+   - The TUI sits with `SitWithMode`, which carries the mode that the
+     screen showed. When the host started or ended a friendly game
+     before the sit arrives, the room refuses the sit with
+     `ErrModeChanged`. Thus a sit that the player saw as free play chips
+     never buys real chips. A rebuy needs no check: a change of the mode
+     stands up every player, so a late rebuy finds no seat.
+   - The end of a friendly game deletes every play ledger (after
+     `resitAll`). A restart deletes them too.
+   - `MarkSettled` settles the real money only. It stands everyone up,
+     so the play stacks go to the play banks, and the play ledgers stay.
+   - `LinkPIN` adds the play ledger of the old key to the play ledger of
+     the account (`Room.movePlay`) and deletes the old one. The play chips
+     of the player stay theirs, and the play nets still sum to zero. This
+     is the simplest correct rule: the old account goes away, and a
+     merge loses no chip.
+   - A friendly hand does not change the account, so a key stays fresh
+     and can link after it put chips in the live hand and stood up.
+     `standUp` keeps those chips in `Room.leftInHand` under the old key.
+     `LinkPIN` moves that entry to the account too. Thus the leaderboard
+     of the live hand shows a net of 0 for the account, and the play nets
+     still sum to zero until the hand ends.
+5. Nothing counts. `startHand` keeps the mode of the deal in
+   `Room.dealtFriendly`, and `endHand` reads it. A hand of a friendly
+   game calls neither `recordHand` nor `applyHand`. So no field of an
+   account changes: no `handStats`, no fun stats (bad beats, luckiest
+   river, nemesis, first win, favourite hand), no `HostStats` (NetBB,
+   NetChips, streaks, all-in showdowns), no `PeriodHands`, no best hand
+   and no biggest pot. `accrueSeated` does not add the time of a friendly
+   game to `SeatedSeconds`. The hand counter goes on and stays
+   monotonic. Rabbit hunts and time extensions work as in a real game.
+6. Crash safety. `tableChips` returns the real chips on the table. In a
+   friendly game it returns no chips: every chip on the table is a play
+   chip, and every real stack is in the real bank, because the change
+   stood everyone up. So `diskView` never adds a play chip to a real
+   bank, and the state file holds only real chips. A crash in a friendly
+   game loses the play chips and keeps the real banks exactly.
+   `seatChips` is the old `tableChips`: the chips of each seat, in both
+   modes. Only the leaderboard uses it.
+7. Settle-up (`Settlement`), `PeriodNet`, `LifetimeNet` and the stats
+   rows use `tableChips`, so they show the real values in both modes.
+8. The leaderboard (`Snapshot.Leaderboard`, `Standing.Net` and
+   `Standing.BuyIns`) shows the play ledger in a friendly game: play bank
+   + play stack - play chips given. So the table has a ranking for fun.
+   In a real game it shows the real values, as before. The TUI reads
+   `Snapshot.Settings.Friendly`; the snapshot has no other flag.
+9. The log lines, one line for everyone:
+   - `dhruv started a friendly game: play chips, nothing counts.
+     Everyone sits again.`
+   - `dhruv ended the friendly game. Real money counts again. Everyone
+     sits again.`
+   - The room adds "Everyone sits again." only when the change stood up
+     a player.
+   - A change of the mode and the stakes in one call names both:
+     `dhruv started a friendly game at 10/20, buy-in 2,000 chips: play
+     chips, nothing counts.` and `dhruv ended the friendly game. Real
+     money counts again at 5/10, buy-in 1,000 chips (₹200).`
+   - In a friendly game, the lines of a change of the stakes name chips
+     only, with no money (`buyInText`): `dhruv changed the stakes to
+     10/20, buy-in 2,000 chips. Everyone sits again.`
+10. The host log line "table settings changed" has `friendly=true` or
+    `friendly=false`.
+
+### The TUI
+
+- The TABLE SETTINGS box has a 4th row, `Friendly game   Off` or `On`.
+  On that row, Tab, `←` and `→` turn the switch on and off (Tab does
+  not go to the next row there; ↑/↓ and Shift+Tab do). Digits,
+  `⌫` and Ctrl+U do nothing there. The hints of the row are `↑/↓ choose ·
+  Tab on/off · Enter save` and `Esc cancel`. While the switch is on, a
+  note under the row says `play chips · no money or stats count`, and
+  the buy-in shows `play chips` in place of `chips = ₹200`. Enter saves
+  all the fields. The 80x24 render of the "friendly: settings box,
+  switch on" fixture:
+
+  ```
+  ╭─ TABLE SETTINGS ───────────────────────────╮
+  │                                            │
+  │   Buy-in               1,000  play chips   │
+  │   Small blind              5               │
+  │   Big blind               10               │
+  │ ▸ Friendly game           On               │
+  │     play chips · no money or stats count   │
+  │                                            │
+  │ ↑/↓ choose · Tab on/off · Enter save       │
+  │ Esc cancel                                 │
+  ╰────────────────────────────────────────────╯
+  ```
+
+- The label column is 13 cells wide now, so "Friendly game" fits. `↓`
+  from the big blind goes to the switch, and `↓` on the switch wraps to
+  the buy-in.
+- The box checks the stakes with `CheckTableSettings` only when they
+  change, as the room does.
+- The header shows `FRIENDLY` before the blinds in a friendly game, in
+  the bold colour of the notices: `♠ STACK OVERFLOW  FRIENDLY · Blinds
+  5/10 · …`. When the title and the marker do not fit, the title goes.
+  On a very narrow screen, the right part is cut to keep the marker. The
+  info after the marker needs 4 cells (` · ` and the ellipsis). With
+  less room, the header shows the title and the marker only, so that
+  the cut never takes the end of the marker. The header never wraps.
+- The profile box (`M`) names the bank row `Play bank` in a friendly
+  game.
+- When the host starts or ends a friendly game, an open sit picker (not
+  the picker of a held seat) closes. The notice says `The host started a
+  friendly game. Press S to sit with play chips.` or `The host ended the
+  friendly game. Press S to sit with real money.` It does not say that
+  the bank is empty, because `Me.Bank` then is the bank of the other
+  mode.
+- No text shows money for play chips. The places that convert chips to
+  money, and what they show in a friendly game:
+  - The money of the buy-in in the TABLE SETTINGS box: `play chips`.
+  - The heading of the STAKES CHANGED box (`resitHeading`): `buy-in
+    2,000 chips`, with no money.
+  - The top-up of the sit picker and of the rebuy line (`topUpText`):
+    `300 from play bank + 700 free`.
+  - The server log lines (`buyInText`): chips only.
+  - The stats screen and settle-up keep the real money, because they
+    show the real values.
+- The other play chip texts: the sit picker has `1  Buy-in  1,000 · play
+  chips (free)` with an empty play bank, `1,450 stays in play bank`, and
+  `2  Play bank  3,450`. The rebuy line is `Buy back in for 1,000 from
+  play bank` or `Buy back in for 1,000 play chips (free)`. The status
+  line of a watcher says `play bank 3,450` or `free play chips: 1,000`.
+  The header says `play bank`. The leaderboard heads the net column
+  `Play net`. The pot odds are chip ratios, so they do not change. The
+  screenshot links draw the TUI frame, so they follow these rules.
+- The picker for a held seat (`resitTitleOf`): when the new settings are
+  friendly, the title is `FRIENDLY GAME` and a last line says
+  `Friendly game: play chips, nothing counts.` When the change ended a
+  friendly game (`ResitNotice.EndedFriendly`), the title is `REAL MONEY`
+  and a last line says `Real money counts again.` Else the title stays
+  `STAKES CHANGED`. It is still one picker.
+- The stats screen (the Stats, Fun and Host tabs) shows `Friendly game
+  on: these hands do not count.` above the legend in a friendly game.
+- The help has no new key. The `D / U` row of the admin help has no
+  free space at 80x24, so it does not name the friendly game.
+- Preview fixtures (preview_batch18.go): "friendly: settings box, switch
+  on", "friendly: settings box in a friendly game", "friendly: header",
+  "friendly: busted, top-up", "friendly: sit picker", "friendly: sit
+  picker, small play bank", "friendly: stakes changed box, on",
+  "friendly: stakes changed box, off" and "friendly: stats".
+
+### Contract (additions to the api.go files)
+
+- server/api.go:
+  - `TableSettings.Friendly bool`.
+  - `ResitNotice.EndedFriendly bool`: a change after the stand-up of the
+    player ended a friendly game. It stays true for a next change in the
+    real game, until the player sits. A new friendly game clears it.
+  - `Session.SitWithMode(seat, c, friendly)` and `ErrModeChanged`: a
+    sit that the room refuses when the live mode is not the mode that
+    the client showed.
+  - Doc comments: `Me.Bank` is the play bank in a friendly game;
+    `Standing.Net` and `Standing.BuyIns` come from the play ledger in a
+    friendly game; `SetTableSettings` names the friendly game rules.
+- engine/api.go and tui/api.go: no change. The `session` interface of
+  the TUI has `SitWithMode` in place of `SitWith`.
+
+### Batch 18 build notes
+
+- The server code is in internal/server/friendly.go. The changes to the
+  existing paths are small: `handleSit`, `handleRebuy` and `standUp` use
+  `Room.book`; `bankOf` reads the live ledger; `tableChips` returns no
+  chips in a friendly game; `endHand` and `accrueSeated` skip a friendly
+  game; `leaderboard` reads the play ledger.
+- Tests: internal/server/batch18_test.go has a test for each rule: the
+  admin rule, the hand rule, the stand-up with held seats, the real
+  ledger after a friendly sit, rebuy and top-up, the play bank after a
+  stand-up, the end of the play ledgers, a full friendly hand that
+  changes no field of an account (the JSON of each account before and
+  after), the state file after a friendly hand, a crash during a friendly
+  hand (`TestFriendlyCrashKeepsRealBanks`), settle-up and the stats rows,
+  the leaderboard, a restart, the log lines, `LinkPIN`, the same values,
+  a change of the mode and the stakes in one call, and `MarkSettled`.
+  A break of the main rules (the stats, the seated time, the state
+  file) made the tests fail.
+- `TestCardStability` (cardstab_test.go) has a friendly game op. While a
+  friendly game runs, the sums of the real banks, of the real
+  `BoughtChips`, of the buy-in counts and of the hand counts stay the
+  same, and the state file holds the real banks only. A sit that took
+  the real ledger made the test fail.
+- internal/tui/batch18_test.go tests the switch row, the save with
+  `Friendly`, the check of only changed stakes, the header marker at
+  each width, the texts with no money, the STAKES CHANGED box for on and
+  off, the stats line, the fit at 80x24 and wider, the mode of each sit,
+  the picker notice after a change of the mode and the `Play bank` row
+  of the profile box. `TestFriendlySitWithModeRefusesOtherMode` (server)
+  tests the refused sit in both directions. One test of batch
+  17 (`TestSettingsTyping`) now moves over the 4th row.

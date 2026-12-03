@@ -33,6 +33,10 @@ import (
 //   - A pre-move delay timer runs only for the player to act, in the turn
 //     that started it, while that player holds a pre-move. That player
 //     gets no turn alert while the timer runs.
+//   - A friendly game (batch 18) changes no real money: while it runs,
+//     the sum of the real banks, the sum of the real BoughtChips, the
+//     buy-in counts and the hand counts of the accounts stay the same, and
+//     the state file holds the real banks only.
 func TestCardStability(t *testing.T) {
 	seeds := 40
 	ops := 1500
@@ -58,6 +62,9 @@ func TestCardStability(t *testing.T) {
 	}
 	if total["pre-move waits"] == 0 {
 		t.Error("no pre-move waited for the delay: the test checks nothing")
+	}
+	if total["friendly toggle"] == 0 || total["friendly hands"] == 0 {
+		t.Errorf("no friendly game ran (%d toggles, %d hands): the test checks nothing", total["friendly toggle"], total["friendly hands"])
 	}
 }
 
@@ -109,6 +116,37 @@ type stab struct {
 	// preSet is the hand and the street of the last pre-move that each
 	// key stored, by key.
 	preSet map[string]preRec
+	// frng picks the friendly game toggles (batch 18), so that the random
+	// sequence of the other ops does not change. admin is the session
+	// that toggles. real holds the real totals at the start of the
+	// friendly game that runs; friendlyHand is the last hand dealt in it.
+	frng         *rand.Rand
+	admin        *Session
+	real         realTotals
+	friendlyHand int
+}
+
+// realTotals are the sums of the real money and the counts of all
+// accounts.
+type realTotals struct {
+	bank, bought, disk int64
+	buyIns, hands      int
+}
+
+// realTotalsOf returns the real totals of r. disk is the sum of the banks
+// that a save writes now.
+func realTotalsOf(r *Room) realTotals {
+	var t realTotals
+	for _, a := range r.st.Accounts {
+		t.bank += a.Bank
+		t.bought += a.BoughtChips
+		t.buyIns += a.BuyIns + a.TotalBuyIns
+		t.hands += a.Stats.Hands + a.PeriodHands + a.Fun.Hands
+	}
+	for _, a := range r.diskView().Accounts {
+		t.disk += a.Bank
+	}
+	return t
 }
 
 // preRec is the hand and the street on which a player stored a pre-move.
@@ -139,6 +177,7 @@ func runStability(t *testing.T, seed uint64, ops int) map[string]int {
 		seen:      map[string]int{},
 		prng:      rand.New(rand.NewPCG(seed, 16)),
 		preSet:    map[string]preRec{},
+		frng:      rand.New(rand.NewPCG(seed, 18)),
 	}
 	pushHook = c.check
 	oldPanicLog := panicLog
@@ -148,6 +187,9 @@ func runStability(t *testing.T, seed uint64, ops int) map[string]int {
 	for _, login := range []string{"pa", "pb"} {
 		must(t, c.h.r.CreatePINAccount(login, "4826"))
 	}
+	admin, err := c.h.r.ConnectWith("key:admin", "admin", ConnectOptions{Admin: true})
+	must(t, err)
+	c.admin = admin
 	n := 3 + rng.IntN(4)
 	all := []string{"key:k0", "key:k1", "key:k2", "key:k3", "pin:pa", "pin:pb"}
 	rng.Shuffle(len(all), func(i, j int) { all[i], all[j] = all[j], all[i] })
@@ -162,6 +204,7 @@ func runStability(t *testing.T, seed uint64, ops int) map[string]int {
 	for i := range ops {
 		op := c.step()
 		c.setOp(fmt.Sprintf("after op %d (%s)", i, op))
+		c.checkFriendly()
 		c.mu.Lock()
 		errs := c.errs
 		c.mu.Unlock()
@@ -491,6 +534,9 @@ func (c *stab) step() string {
 		live, canStart, runout, waiting = r.table.InHand(), r.table.CanStartHand(), r.table.RunoutPending(), r.waiting
 	})
 	c.setOp("op")
+	if !live && c.frng.IntN(100) < 1 {
+		return c.toggleFriendly()
+	}
 	if live && c.prng.IntN(100) < 15 {
 		return c.preMove()
 	}
@@ -630,6 +676,39 @@ func (c *stab) step() string {
 		_ = s.Chat("hi")
 		return "chat"
 	}
+}
+
+// toggleFriendly starts or ends a friendly game (batch 18). The admin
+// watches and does not play, so the session stays open.
+func (c *stab) toggleFriendly() string {
+	var ts TableSettings
+	c.h.inRun(func(r *Room) { ts = r.settings() })
+	ts.Friendly = !ts.Friendly
+	err := c.admin.SetTableSettings(ts)
+	c.done("friendly toggle", err)
+	if err == nil && ts.Friendly {
+		c.h.inRun(func(r *Room) { c.real, c.friendlyHand = realTotalsOf(r), r.table.HandNumber() })
+	}
+	return fmt.Sprintf("friendly toggle to %v", ts.Friendly)
+}
+
+// checkFriendly checks, while a friendly game runs, that the real totals
+// are the same as at its start.
+func (c *stab) checkFriendly() {
+	c.h.inRun(func(r *Room) {
+		if !r.friendly {
+			return
+		}
+		if got := realTotalsOf(r); got != c.real {
+			c.mu.Lock()
+			c.fail("a friendly game changed the real totals: %+v, at the start %+v", got, c.real)
+			c.mu.Unlock()
+		}
+		if hn := r.table.HandNumber(); hn > c.friendlyHand && r.dealtFriendly {
+			c.ok["friendly hands"] += hn - c.friendlyHand
+			c.friendlyHand = hn
+		}
+	})
 }
 
 // storeShow lets a random folded player of the live hand store, change or

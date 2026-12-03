@@ -16,6 +16,9 @@ type heldSeat struct {
 	seat     int           // the seat that the player had
 	by       string        // the name of the admin who changed the stakes
 	settings TableSettings // the new stakes
+	// endedFriendly is true when a change after the stand-up ended a
+	// friendly game (batch 18, ResitNotice.EndedFriendly).
+	endedFriendly bool
 }
 
 // resitAll stands up every seated player after a change of the stakes to
@@ -24,10 +27,16 @@ type heldSeat struct {
 // seat of each player who has a session. A hold from an earlier change
 // stays, with the new stakes. It returns the number of players that stood
 // up. The room writes its own log line, so the stand-up lines of the
-// engine do not go to the log.
-func (r *Room) resitAll(by string, ts TableSettings) int {
+// engine do not go to the log. old are the settings before the change.
+// The caller changes the mode after resitAll, so each stack goes to the
+// ledger of the old mode (see Room.book).
+func (r *Room) resitAll(by string, old, ts TableSettings) int {
+	ended := old.Friendly && !ts.Friendly
 	for key, h := range r.held {
 		h.by, h.settings = by, ts
+		// The note stays until the player sits, also after a next change
+		// in the real game. A new friendly game ends it.
+		h.endedFriendly = !ts.Friendly && (h.endedFriendly || ended)
 		r.held[key] = h
 	}
 	r.drainEvents()
@@ -41,7 +50,7 @@ func (r *Room) resitAll(by string, ts TableSettings) int {
 		}
 		n++
 		if r.sessions[sv.PlayerID] != nil {
-			r.held[sv.PlayerID] = heldSeat{seat: sv.Index, by: by, settings: ts}
+			r.held[sv.PlayerID] = heldSeat{seat: sv.Index, by: by, settings: ts, endedFriendly: ended}
 		}
 	}
 	r.table.DrainEvents()
@@ -51,10 +60,10 @@ func (r *Room) resitAll(by string, ts TableSettings) int {
 // resitLine is the log line of a change of the stakes that stood up the
 // seated players: "dhruv changed the stakes to 10/20, buy-in 2,000 chips
 // (₹400). Everyone sits again."
+// In a friendly game the buy-in has no money (see buyInText).
 func resitLine(name string, ts TableSettings, cpu int64, currency string) string {
-	return fmt.Sprintf("%s changed the stakes to %s/%s, buy-in %s chips (%s). Everyone sits again.",
-		name, chipText(ts.SmallBlind), chipText(ts.BigBlind), chipText(ts.BuyIn),
-		moneyText(chipsToMoney(ts.BuyIn, cpu), currency))
+	return fmt.Sprintf("%s changed the stakes to %s/%s, buy-in %s. Everyone sits again.",
+		name, chipText(ts.SmallBlind), chipText(ts.BigBlind), buyInText(ts, cpu, currency))
 }
 
 // heldBy reports whether the room holds seat for a player other than key.
@@ -99,7 +108,7 @@ func (r *Room) resitNotice(key string) *ResitNotice {
 	if !ok {
 		return nil
 	}
-	return &ResitNotice{By: h.by, Settings: h.settings, Seat: h.seat}
+	return &ResitNotice{By: h.by, Settings: h.settings, Seat: h.seat, EndedFriendly: h.endedFriendly}
 }
 
 func (s *Session) releaseSeat() error {

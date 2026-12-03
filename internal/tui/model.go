@@ -18,7 +18,9 @@ import (
 type session interface {
 	Updates() <-chan server.Snapshot
 	Sit(seat int) error
-	SitWith(seat int, c server.SitChoice) error
+	// SitWithMode carries the mode that the screen showed (batch 18), so
+	// the room refuses a sit after the host changed the mode.
+	SitWithMode(seat int, c server.SitChoice, friendly bool) error
 	Stand() error
 	Act(a engine.Action) error
 	SitOut(out bool) error
@@ -115,7 +117,7 @@ const (
 	callLink                    // LinkPIN from the link form
 	callRename                  // SetName from the profile box
 	callSettle                  // MarkSettled from the dashboard
-	callSit                     // SitWith from the buy-in picker
+	callSit                     // SitWithMode from the buy-in picker
 	callPanic                   // Panic (Ctrl+H)
 	callStart                   // Start (G): errors go to the status line
 	callPreMove                 // SetPreMove (F or C before the turn)

@@ -408,6 +408,10 @@ func (m *model) onlineLegend() string {
 	return st.win.Render("●") + st.faint.Render(" online  ○ offline  ") + st.me.Render("◂ you")
 }
 
+// friendlyStatsLine is the line under the stats tables while the table
+// plays a friendly game (batch 18).
+const friendlyStatsLine = "Friendly game on: these hands do not count."
+
 func (m *model) statsView(w, h int) string {
 	legend := m.onlineLegend() + m.st.faint.Render("  · Net = this period, the rest = all time")
 	return m.rowsView(m.statCols(), w, h, []string{legend})
@@ -445,6 +449,9 @@ func (m *model) rowsView(all []statCol, w, h int, foot []string) string {
 	out := []string{"  " + line(heads)}
 
 	rowsH := max(h-2-len(foot), 1)
+	if m.friendly() {
+		rowsH = max(rowsH-1, 1) // the line of the friendly game
+	}
 	d := &m.dash
 	d.top = min(max(d.top, d.row-rowsH+1), d.row)
 	d.top = max(min(d.top, len(stats)-rowsH), 0)
@@ -461,6 +468,10 @@ func (m *model) rowsView(all []statCol, w, h int, foot []string) string {
 		out = append(out, mark+line(cells))
 	}
 	out = append(out, "")
+	if m.friendly() {
+		// The rows keep the real values: a friendly game counts nothing.
+		foot = append([]string{st.info.Render(friendlyStatsLine)}, foot...)
+	}
 	for i, l := range foot {
 		if i == len(foot)-1 && len(stats) > rowsH {
 			l = st.dim.Render(fmt.Sprintf("%d–%d of %d · ", d.top+1, min(d.top+rowsH, len(stats)), len(stats))) + l

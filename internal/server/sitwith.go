@@ -16,6 +16,21 @@ func (s *Session) sitWith(seat int, c SitChoice) error {
 	return s.call(func(r *Room) error { return r.handleSit(s, seat, c) })
 }
 
+// sitWithMode is sitWith with a check of the mode. The room checks the
+// mode in the same call as the sit, so no change of the mode can come
+// between the check and the sit.
+func (s *Session) sitWithMode(seat int, c SitChoice, friendly bool) error {
+	if c != SitWholeBank && c != SitBuyIn {
+		return errBadSitChoice
+	}
+	return s.call(func(r *Room) error {
+		if r.friendly != friendly {
+			return ErrModeChanged
+		}
+		return r.handleSit(s, seat, c)
+	})
+}
+
 // chipPlan is the source of the chips that a player brings to the table:
 // fromBank chips come out of the bank and bought chips are a purchase.
 type chipPlan struct {
@@ -55,8 +70,16 @@ func (a *account) take(p chipPlan) {
 	}
 }
 
-// bankOf returns the bank of key; 0 when the account does not exist.
+// bankOf returns the bank of key in the live mode: the play bank in a
+// friendly game, else the bank of the account. It is 0 when the ledger
+// does not exist.
 func (r *Room) bankOf(key string) int64 {
+	if r.friendly {
+		if l := r.play[key]; l != nil {
+			return l.Bank
+		}
+		return 0
+	}
 	if a := r.st.Accounts[key]; a != nil {
 		return a.Bank
 	}
@@ -76,7 +99,7 @@ func (r *Room) handleSit(s *Session, seat int, c SitChoice) error {
 		return err
 	}
 	delete(r.held, s.key) // A sit in any seat ends the hold.
-	r.account(s.key, s.name).take(plan)
+	r.book(s.key, s.name).take(plan)
 	r.save()
 	r.settle()
 	return nil
@@ -94,7 +117,7 @@ func (r *Room) handleRebuy(s *Session) error {
 	if err := r.table.AddChips(s.key, plan.chips()); err != nil {
 		return err
 	}
-	r.account(s.key, s.name).take(plan)
+	r.book(s.key, s.name).take(plan)
 	r.save()
 	r.settle()
 	return nil

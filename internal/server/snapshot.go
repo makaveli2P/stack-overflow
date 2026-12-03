@@ -39,7 +39,7 @@ func (r *Room) broadcast() {
 		NextHandAt:  r.nextHandAt,
 		Now:         now,
 		Config:      r.cfg,
-		Settings:    settingsOf(r.cfg),
+		Settings:    r.settings(),
 		Stats:       rows,
 		Settle:      r.st.settlement(onTable, r.cfg.ChipsPerUnit, r.cfg.Currency),
 		PanicSeq:    r.panicSeq,
@@ -81,8 +81,8 @@ func (r *Room) broadcast() {
 		snap.Me.ShowAtEnd = r.showAtEnd[s.key]               // only the owner's snapshot has it
 		snap.Me.PreMove = r.preMoves[s.key].kind             // only the owner's snapshot has it
 		snap.Me.Resit = r.resitNotice(s.key)                 // only the owner's snapshot has it
+		snap.Me.Bank = r.bankOf(s.key)                       // the play bank in a friendly game
 		if a := r.st.Accounts[s.key]; a != nil {
-			snap.Me.Bank = a.Bank
 			snap.Me.NeedsName = !a.Named
 			snap.Me.Alerts = !a.AlertsOff
 		}
@@ -174,20 +174,29 @@ func (r *Room) spectators() []string {
 
 // leaderboard returns one row for each account that bought chips in this
 // period or is online, best Net first. Net changes only when a hand ends,
-// not with each bet (see tableChips).
+// not with each bet (see seatChips). In a friendly game the rows show the
+// play ledger, so the table has a ranking of the play chips (batch 18).
 func (r *Room) leaderboard() []Standing {
-	onTable := r.tableChips()
+	onTable := r.seatChips()
 	rows := make([]Standing, 0, len(r.st.Accounts))
 	for key, a := range r.st.Accounts {
 		_, seated := r.table.Stack(key)
 		_, online := r.sessions[key]
-		if !online && !seated && a.BuyIns == 0 && a.net(onTable[key]) == 0 {
+		net, buyIns := a.net(onTable[key]), a.BuyIns
+		if r.friendly {
+			var l playLedger
+			if p := r.play[key]; p != nil {
+				l = *p
+			}
+			net, buyIns = l.net(onTable[key]), l.BuyIns
+		}
+		if !online && !seated && buyIns == 0 && net == 0 {
 			continue
 		}
 		rows = append(rows, Standing{
 			Name:    a.Name,
-			Net:     a.net(onTable[key]),
-			BuyIns:  a.BuyIns,
+			Net:     net,
+			BuyIns:  buyIns,
 			Online:  online,
 			Playing: seated,
 		})

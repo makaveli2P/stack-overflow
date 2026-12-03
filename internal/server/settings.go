@@ -50,29 +50,41 @@ func (s *Session) setTableSettings(ts TableSettings) error {
 		if r.table.InHand() {
 			return ErrHandLive
 		}
-		old := settingsOf(r.cfg)
+		old := r.settings()
 		if ts == old {
 			return nil
 		}
-		if err := checkTableSettings(ts, unitRate(ts, old, r.cfg.ChipsPerUnit)); err != nil {
-			return err
-		}
-		if err := r.table.SetBlinds(ts.SmallBlind, ts.BigBlind); err != nil {
-			return err
+		// A change of only the mode keeps the live stakes, so the room
+		// does not check them again.
+		if stakes(ts) != stakes(old) {
+			if err := checkTableSettings(ts, unitRate(ts, old, r.cfg.ChipsPerUnit)); err != nil {
+				return err
+			}
+			if err := r.table.SetBlinds(ts.SmallBlind, ts.BigBlind); err != nil {
+				return err
+			}
 		}
 		// The new settings are in memory only: the next start uses
 		// the flags again.
 		r.cfg = withSettings(r.cfg, ts)
 		// Every seated player sits again at the new stakes. No hand is
-		// live, so each stack goes back to the bank.
-		stood := r.resitAll(s.name, ts)
-		if stood > 0 {
+		// live, so each stack goes back to the bank of the old mode: a
+		// real stack to the real bank, a play stack to the play bank.
+		// Only then does the mode change.
+		stood := r.resitAll(s.name, old, ts)
+		if ts.Friendly != old.Friendly {
+			r.setFriendly(ts.Friendly)
+		}
+		switch {
+		case ts.Friendly != old.Friendly:
+			r.log.add(friendlyLine(s.name, old, ts, stood > 0, r.cfg.ChipsPerUnit, r.cfg.Currency))
+		case stood > 0:
 			r.log.add(resitLine(s.name, ts, r.cfg.ChipsPerUnit, r.cfg.Currency))
-		} else {
+		default:
 			r.log.add(settingsLine(s.name, old, ts, r.cfg.ChipsPerUnit, r.cfg.Currency))
 		}
 		hostLog(log.InfoLevel, "table settings changed", "by", s.name,
-			"sb", ts.SmallBlind, "bb", ts.BigBlind, "buy_in", ts.BuyIn, "stood_up", stood)
+			"sb", ts.SmallBlind, "bb", ts.BigBlind, "buy_in", ts.BuyIn, "friendly", ts.Friendly, "stood_up", stood)
 		r.save()
 		r.settle()
 		return nil
@@ -94,12 +106,11 @@ func unitRate(ts, old TableSettings, cpu int64) int64 {
 
 // settingsLine is the log line of a change from old to ts. It names only
 // what changed: "dhruv set the buy-in to 2,000 chips (₹400) and the blinds
-// to 10/20".
+// to 10/20". In a friendly game the buy-in has no money (see buyInText).
 func settingsLine(name string, old, ts TableSettings, cpu int64, currency string) string {
 	var parts []string
 	if ts.BuyIn != old.BuyIn {
-		parts = append(parts, fmt.Sprintf("the buy-in to %s chips (%s)",
-			chipText(ts.BuyIn), moneyText(chipsToMoney(ts.BuyIn, cpu), currency)))
+		parts = append(parts, "the buy-in to "+buyInText(ts, cpu, currency))
 	}
 	if ts.SmallBlind != old.SmallBlind || ts.BigBlind != old.BigBlind {
 		parts = append(parts, fmt.Sprintf("the blinds to %s/%s", chipText(ts.SmallBlind), chipText(ts.BigBlind)))

@@ -440,6 +440,14 @@ func (s *Session) linkPIN(login, pin string) error {
 		r.dropPreMove(target)
 		delete(r.held, old)
 		delete(r.held, target)
+		r.movePlay(old, target) // The play chips of the player stay theirs.
+		// A fresh key can stand up during a friendly hand with chips in the
+		// pot. Those chips move with the key, so the leaderboard of the
+		// live hand stays correct and the nets still sum to zero.
+		if c := r.leftInHand[old]; c > 0 {
+			r.leftInHand[target] += c
+			delete(r.leftInHand, old)
+		}
 		s.key, s.name = target, a.Name
 		r.sessions[target] = s
 		if oldName != a.Name {

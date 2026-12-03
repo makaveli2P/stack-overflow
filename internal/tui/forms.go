@@ -439,7 +439,12 @@ func (m *model) profileView(w, h int) string {
 	if m.mode == modeRename {
 		name = m.field(m.forms.name, 20, !m.forms.busy)
 	}
-	lines := []string{"", row("Name", name), row("Login", login), row("Alerts", alerts), row("Bank", st.text.Render(chips(me.Bank)))}
+	// In a friendly game Me.Bank is the play bank (batch 18).
+	bank := "Bank"
+	if m.friendly() {
+		bank = "Play bank"
+	}
+	lines := []string{"", row("Name", name), row("Login", login), row("Alerts", alerts), row(bank, st.text.Render(chips(me.Bank)))}
 	if me.Admin {
 		lines = append(lines, row("Role", st.gold.Render("host")+st.dim.Render(" · can mark the period settled")))
 	}

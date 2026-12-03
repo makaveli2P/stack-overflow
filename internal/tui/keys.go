@@ -433,10 +433,10 @@ func (m *model) sit() tea.Cmd {
 		return nil
 	}
 	if m.snap.Me.Bank <= 0 {
-		s := m.sess
-		return call(callPlain, func() error { return s.SitWith(-1, server.SitBuyIn) })
+		s, friendly := m.sess, m.friendly()
+		return call(callPlain, func() error { return s.SitWithMode(-1, server.SitBuyIn, friendly) })
 	}
-	m.mode, m.pick = modeSit, sitPicker{}
+	m.mode, m.pick = modeSit, sitPicker{friendly: m.friendly()}
 	return nil
 }
 

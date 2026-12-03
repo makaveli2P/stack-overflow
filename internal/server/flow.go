@@ -102,7 +102,8 @@ func (r *Room) endHand() {
 	// the shared links come with it.
 	r.postWaitingShots()
 	// handLive was true, so this hand ended now: record its stats once.
-	if res := r.table.View("").Result; res != nil {
+	// A hand of a friendly game changes no stat (batch 18).
+	if res := r.table.View("").Result; res != nil && !r.dealtFriendly {
 		r.st.recordHand(res)
 		r.st.applyHand(deriveHand(res, r.holes))
 	}
@@ -129,6 +130,9 @@ func (r *Room) startHand() {
 		return
 	}
 	r.handLive = true
+	// The mode cannot change during a hand: endHand uses the mode of the
+	// deal.
+	r.dealtFriendly = r.friendly
 	r.startedBy = "" // The first hand after a Start is dealt.
 	r.newTurn()
 	clear(r.showAtEnd)
@@ -163,7 +167,9 @@ func (r *Room) dealtHoles() {
 // accrueSeated adds the time since the last call to SeatedSeconds of each
 // key that was seated and not sitting out, and starts the count for keys
 // that sat down or came back. The room clock gives the time. Whole seconds
-// move to the account; the rest stays in seatedAt.
+// move to the account; the rest stays in seatedAt. The time of a friendly
+// game does not count (batch 18). A change of the mode stands everyone up
+// first, so this call counts the time up to the change in the old mode.
 func (r *Room) accrueSeated() {
 	now := r.now()
 	active := make(map[string]bool)
@@ -174,7 +180,7 @@ func (r *Room) accrueSeated() {
 	}
 	for key, since := range r.seatedAt {
 		if secs := int64(now.Sub(since) / time.Second); secs > 0 {
-			if a := r.st.Accounts[key]; a != nil {
+			if a := r.st.Accounts[key]; a != nil && !r.friendly {
 				a.Host.SeatedSeconds += secs
 			}
 			since = since.Add(time.Duration(secs) * time.Second)
